@@ -88,7 +88,6 @@ check ocaml framework/ocaml/foo.ml
 check ocaml examples/pluto/app/checkout/checkout_svc/main.ml
 check ocaml examples/pluto/app/comms/notify_worker/main.ml
 check ocaml examples/pluto/app/payments/charge_svc/main.ml
-check ocaml examples/pluto/contract/contract.ml
 check ocaml examples/pluto/lib/notification.ml
 check ocaml internal/fixtures/venus/app/comms/notify_worker/Dockerfile
 check ocaml internal/fixtures/local-demo/bin/demo.ml

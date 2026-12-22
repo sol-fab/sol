@@ -4,8 +4,7 @@ type compatibility = Confluent_registry.compatibility =
   | No_schema_registered
 
 module Schema = struct
-  let check ?ca_file ~net ~clock ~registry_url (module M : Kafka_service_intf.MESSAGE) =
-    let topic_name = Kafka_service_intf.topic_name_to_string M.topic_name in
+  let check_schema ?ca_file ~net ~clock ~registry_url ~topic_name ~schema () =
     match
       Confluent_registry.check_compatibility
         ?ca_file
@@ -13,7 +12,7 @@ module Schema = struct
         ~clock
         ~registry_url
         ~topic_name
-        ~schema:M.schema
+        ~schema
     with
     | Error _ as err -> err
     | Ok (Compatible | No_schema_registered) -> Ok ()
@@ -22,6 +21,11 @@ module Schema = struct
         (Printf.sprintf
            "schema for topic '%s' is not compatible with the registered version"
            topic_name)
+  ;;
+
+  let check ?ca_file ~net ~clock ~registry_url (module M : Kafka_service_intf.MESSAGE) =
+    let topic_name = Kafka_service_intf.topic_name_to_string M.topic_name in
+    check_schema ?ca_file ~net ~clock ~registry_url ~topic_name ~schema:M.schema ()
   ;;
 
   let check_all ?ca_file ~net ~clock ~registry_url modules =

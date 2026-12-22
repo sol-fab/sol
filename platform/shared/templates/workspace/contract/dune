@@ -1,3 +1,0 @@
-(executable
- (name contract)
- (libraries {{name}}_payments_events kafka-eio-service eio_main yojson))

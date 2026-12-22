@@ -92,7 +92,7 @@ A release is self-contained: `sol-vX.Y.Z/bin/sol` uses only the assets in
 `sol-vX.Y.Z/share/sol/vX.Y.Z/` (Terraform roots, Helm values, dashboards) and the
 migration-runner image published with that version, pinned by digest
 (see [installation](docs/guides/installation.md)). It needs glibc 2.35 or newer
-(Ubuntu 22.04+) and the `libpq5` and `libgmp10` libraries. The install can be
+(Ubuntu 22.04+) and the `librdkafka1`, `libpq5` and `libgmp10` libraries. The install can be
 read-only: `sol plan` and `sol deploy` run Terraform in a working directory of its own per target,
 under `~/.local/share/sol/terraform/`.
 
@@ -223,7 +223,7 @@ Rust is pre-qualification: scaffolded `-svc`, `-worker` and `-fn` units build
 and the local path is exercised, but cloud deployment, production-profile
 admission and the full contract are still gaps recorded in the
 [Rust capability inventory](internal/specs/rust-capability-inventory.md). The
-contract-registration gap is Sol-owned contract reconciliation (W2), not a
+contract-registration path is Sol-owned deployment reconciliation, not a
 Rust-specific runner; Rust also lacks `sol-jobs`/`sol-outbox`. Under ADR 0011,
 Rust runtime capabilities are **Experimental** until they pass the shared
 conformance suite; being a first-class language does not mean every capability
@@ -286,8 +286,8 @@ evidence table below is the qualification measurement, not the status ledger.
 | TypeScript `-svc` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-16-alpha36-gcp.md) | The demo pins `@sol-fab/svc@0.2.0`; the scaffold pins 0.3.0. No live AWS scenario; production-profile evidence is absent. |
 | TypeScript `-worker` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-16-alpha36-gcp.md) | `@sol-fab/worker@0.1.0` has no consumer-join readiness/`/readyz`; no live AWS scenario; production-profile evidence is absent. |
 | TypeScript `-fn` | none | none | none | — | No runtime package, scaffold, or CronJob entrypoint; `sol new fn --language typescript` refuses. |
-| Rust `-svc` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; no local-cluster golden path, no Sol-owned contract reconciliation (W2), and no cloud evidence. |
-| Rust `-worker` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile; no Sol-owned contract reconciliation (W2), and no local-cluster or cloud evidence. |
+| Rust `-svc` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; Sol-owned contract reconciliation is available; no local-cluster golden path and no cloud evidence. |
+| Rust `-worker` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile; Sol-owned contract reconciliation is available; no local-cluster or cloud evidence. |
 | Rust `-fn` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the exit/signal path is unit-tested; no local-cluster CronJob or cloud evidence. |
 
 ### Lifecycle and observability

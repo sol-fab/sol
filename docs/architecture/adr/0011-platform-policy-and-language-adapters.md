@@ -188,8 +188,9 @@ refusal at a gate is an evidence gate, not a language tier.
 - "Supported" requires a passing conformance result for a scoped capability,
   and "Production-qualified" requires production-profile evidence. Status is
   recorded with its scope and evidence revision.
-- The per-language `contract/run` programs are removed when Sol-owned
-  reconciliation lands; pre-alpha has no compatibility path to preserve.
+- Sol-owned contract reconciliation has landed; the per-language `contract/run`
+  programs and application-image contract binaries are removed, and pre-alpha
+  has no compatibility path to preserve.
 - The conformance specification and fixtures are the normative behavioral
   authority; diagnostics are kept separate and may show failures.
 - The README and compatibility docs use the vocabulary; the evidence table

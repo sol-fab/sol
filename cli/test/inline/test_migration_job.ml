@@ -306,6 +306,7 @@ esac
            ~secret_name:None
            ~namespace:"pluto-payments"
            ~image:"candidate@sha256:abc"
+           ~projection:{|{"version":1,"events":[]}|}
        with
        | Ok () -> Windtrap.fail "contract success hid a surviving Job"
        | Error message ->
@@ -486,6 +487,7 @@ let%test "contract cleanup: a failed Job remains available for inspection" =
         ~secret_name:None
         ~namespace:"pluto-payments"
         ~image:"candidate@sha256:abc"
+        ~projection:{|{"version":1,"events":[]}|}
     in
     Windtrap.equal
       Windtrap.bool

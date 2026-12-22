@@ -214,16 +214,23 @@ let submit_owned ~ctx job apply =
   cleanup_result result !cleaned
 ;;
 
-let submit_doc ~ctx ~namespace ~name_prefix ~label build_doc =
+let submit_contract ~ctx ~namespace ~name_prefix ~label ~files build_doc =
   let run_id = Printf.sprintf "%.0f" (Unix.gettimeofday () *. 1000.) in
+  let configmap_name = Printf.sprintf "%s-files-%s" name_prefix run_id in
   let job =
     { namespace
     ; job_name = Printf.sprintf "%s-%s" name_prefix run_id
-    ; configmap_name = None
+    ; configmap_name = Some configmap_name
     }
   in
   submit_owned ~ctx job (fun () ->
-    apply_doc ~ctx ~what:(label ^ " job") (build_doc ~name:job.job_name))
+    let* () =
+      apply_doc
+        ~ctx
+        ~what:(label ^ " configmap")
+        (Sol_cli_manifest.migration_configmap_doc ~name:configmap_name ~namespace files)
+    in
+    apply_doc ~ctx ~what:(label ^ " job") (build_doc ~name:job.job_name ~configmap_name))
 ;;
 
 let submit

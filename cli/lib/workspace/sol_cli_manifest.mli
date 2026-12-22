@@ -274,6 +274,7 @@ val contract_job_doc
   -> image:string
   -> command:string list
   -> args:string list
+  -> projection_configmap:string
   -> Sol_cli_yaml.document
 
 val create_idempotent

@@ -28,7 +28,7 @@ capabilities are Experimental regardless of the verdict in this table.
 | 3 | Lifecycle: `-worker` | implemented | `sol-worker`: create/register/consume, clean stop on `SIGTERM`/`SIGINT`, `/metrics`, `/readyz` (joined) and `/livez` (recent poll) on the metrics port, and `on_ready` at partition assignment. |
 | 4 | Lifecycle: `-fn` | implemented | `sol-fn`: run once, exit 0 on success and non-zero on failure, 130 on `SIGTERM`/`SIGINT`; metrics pushed to the Pushgateway when configured. |
 | 5 | Kafka wire format | implemented | `sol-kafka::encode_wire` / `decode_wire`: magic `0x00`, big-endian schema id, JSON payload. |
-| 6 | Schema registry | partial | Runtime `check_compatibility` (FULL subject) and read-only `resolve` are implemented in `sol-kafka`, and `register` implements FULL-then-register. Missing: Sol-owned contract reconciliation (W2 of the plan); while deployment still expects a workspace-supplied `contract/run`, a Rust-only workspace has no delivered registration step. The fix is the platform workstream, not a Rust runner. |
+| 6 | Schema registry | implemented | Runtime `check_compatibility` (FULL subject) and read-only `resolve` are implemented in `sol-kafka`, and `register` implements FULL-then-register. Registration is Sol-owned deployment reconciliation (W2), so a Rust-only workspace has a delivered registration step without a Rust contract runner. |
 | 7 | Partitioning and key | implemented | `MessageContract::key`; topic created at the declared partition count with the declared replication factor; a larger existing count or insufficient replication is refused. |
 | 8 | DLQ | implemented | `Ack \| Fail`; `Fail` leaves the offset uncommitted and stops the consumer; decode failures are counted on `sol_worker_decode_errors_total` and routed raw to `<source>.<canonical-group>.dlq` with the original key and headers plus `X-Sol-Decode-Error` and `X-Sol-Origin-Group`; the source is acknowledged only after the DLQ publish succeeds. There is no message-level retry. |
 | 9 | Trace propagation | implemented | W3C `traceparent` is read from HTTP and Kafka headers and written on produced messages and peer calls (`sol-obs`, `sol-kafka`, `sol-svc::Peer`). Span export to Tempo is not implemented; that is an observability gap, not a propagation gap. |
@@ -42,7 +42,7 @@ capabilities are Experimental regardless of the verdict in this table.
 | 17 | Transactional publication | not implemented | No `sol-outbox` Rust crate; state + publication intent in one transaction is not available in Rust. |
 | 18 | Env access | already equivalent | Variable names are the contract; `std::env` is the access path. |
 | 19 | Consumer idempotency | not applicable | Application-owned, as in every language. No Rust reference application yet demonstrates it. |
-| 20 | Contract declaration → generated binding | partial | `sol contract generate` writes `app/<team>/contract/src/<team>_contract.rs` with topic, schema, partitions and key field, and writes `src/peer_bindings.rs`. The workspace-level projection/reconciliation program is the Sol-owned W2 workstream, not a Rust binding gap. |
+| 20 | Contract declaration → generated binding | implemented | `sol contract generate` writes `app/<team>/contract/src/<team>_contract.rs` with topic, schema, partitions and key field, and writes `src/peer_bindings.rs`. Sol-owned deployment reconciliation derives the projection and registers contracts, so no Rust runner is required. |
 
 ## Verified locally
 

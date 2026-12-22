@@ -39,6 +39,26 @@ type decode_error_policy =
   | Ack_and_drop
 
 module Schema : sig
+  val check_schema
+    :  ?ca_file:string
+    -> net:_ Eio.Net.t
+    -> clock:_ Eio.Time.clock
+    -> registry_url:string
+    -> topic_name:string
+    -> schema:string
+    -> unit
+    -> (unit, error) result
+
+  val register_schema
+    :  ?ca_file:string
+    -> net:_ Eio.Net.t
+    -> clock:_ Eio.Time.clock
+    -> registry_url:string
+    -> topic_name:string
+    -> schema:string
+    -> unit
+    -> (int, error) result
+
   val check
     :  ?ca_file:string
     -> net:_ Eio.Net.t
@@ -80,6 +100,14 @@ module Schema : sig
 end
 
 module Contract : sig
+  type event =
+    { module_name : string
+    ; topic : string
+    ; partitions : int
+    ; schema : string
+    }
+
+  val projection_events : event list -> Yojson.Safe.t
   val projection : (string * (module MESSAGE)) list -> Yojson.Safe.t
   val key_of_field : string option -> Yojson.Safe.t -> string option
 end

@@ -68,6 +68,18 @@
 
 (rule
  (alias runtest)
+ (deps ../bin/main.exe test_contract_cli.sh)
+ (action
+  (run bash %{dep:test_contract_cli.sh} %{dep:../bin/main.exe})))
+
+(rule
+ (alias runtest)
+ (deps ../bin/main.exe test_contract_reconcile.sh)
+ (action
+  (run bash %{dep:test_contract_reconcile.sh} %{dep:../bin/main.exe})))
+
+(rule
+ (alias runtest)
  (deps ../bin/main.exe test_plan_live_delta.sh)
  (action
   (run bash %{dep:test_plan_live_delta.sh} %{dep:../bin/main.exe})))

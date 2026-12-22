@@ -8,8 +8,8 @@ struct Event {
     id: String,
 }
 
-// Replace this stub with the real event contract. The topic's schema must be
-// registered by the workspace's contract step before this worker starts.
+// Replace this stub with the real event contract. Sol reconciles the topic's
+// declared schema during deployment before this worker starts.
 impl MessageContract for Event {
     const TOPIC: &'static str = "{{domain}}-{{name}}-events";
     const SCHEMA: &'static str =

@@ -364,7 +364,6 @@ let run target_name image_refs var_file vars =
     Sol_cli_contract.plan_report
       ~workspace:(Sys.getcwd ())
       ~registry_url:(Sys.getenv_opt "SCHEMA_REGISTRY_URL")
-      ~scope:"workspace"
     |> Sol_cli_exit.of_msg
   in
   Ok ()

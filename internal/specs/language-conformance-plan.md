@@ -91,9 +91,10 @@ verifiable.
 
 **Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`;
 `contract.subject_and_registration`; a complete metric-vocabulary probe; and
-the TypeScript traceparent-injection path. Rust's `contract.projection.v1`
-remains deferred to the Sol-owned reconciliation path (W2). The first core run
-also surfaced a real conformance failure in the published TypeScript package:
+the TypeScript traceparent-injection path. The Rust adapter still reports
+`contract.projection.v1` as not implemented; the language-neutral projection is
+now Sol-owned and covered by the Sol contract-projection test (W2). The first
+core run also surfaced a real conformance failure in the published TypeScript package:
 `trace.traceparent` is accepted for an all-zero trace id, where the normative
 W3C fixture requires rejection. The failure is reported by the adapter and is
 not weakened in the fixture.
@@ -129,6 +130,16 @@ Increments:
    compatibility shim to preserve.
 5. Update `sol plan`, `sol local deploy` and `sol deploy` evidence and
    documentation.
+
+**W2 delivered:** Sol now derives the language-neutral v1 projection from the
+declared events (`sol contract project` / `Sol_cli_contract_projection`),
+checks and applies schemas through `sol contract check` / `apply` and the
+shared `Kafka_service.Schema.*_schema` APIs, and owns local run/local deploy and
+in-destination reconciliation. The in-destination Job runs the Sol runner image
+with a ConfigMap projection, once per target rather than once per language.
+Generated application images, workspace templates, examples and fixtures no
+longer build or install a contract binary. Package-level projection helpers may
+remain as library APIs, but they no longer define deployment.
 
 Exit criteria:
 

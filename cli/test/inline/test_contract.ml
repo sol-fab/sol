@@ -222,6 +222,78 @@ let test_typescript_generate_and_check_drift () =
         (Sol_cli_string.contains ~needle:"demo_ts_contract.ts" reason))
 ;;
 
+let test_sol_projection_matches_fixture () =
+  let open Yojson.Safe.Util in
+  let root = Source_root.find () in
+  let fixture =
+    Yojson.Safe.from_file
+      (Filename.concat
+         root
+         "internal/specs/conformance/fixtures/contract-projection.json")
+    |> member "fixtures"
+    |> to_list
+    |> List.find (fun fixture ->
+      fixture |> member "id" |> to_string = "contract.projection.v1")
+  in
+  let events =
+    fixture
+    |> member "data"
+    |> member "given"
+    |> member "events"
+    |> to_list
+    |> List.map (fun event ->
+      { Sol_cli_toml.name = event |> member "module" |> to_string
+      ; topic = event |> member "topic" |> to_string
+      ; partitions = event |> member "partitions" |> to_int
+      ; key_field = Some (event |> member "key" |> to_string)
+      ; schema = event |> member "schema" |> to_string
+      })
+  in
+  let expected = fixture |> member "data" |> member "expect" |> member "projection" in
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"Sol's projection is the language-neutral v1 contract"
+    (Yojson.Safe.to_string expected)
+    (Yojson.Safe.to_string (Sol_cli_contract_projection.of_events events))
+;;
+
+let test_sol_projection_parses_for_reconciliation () =
+  let open Yojson.Safe.Util in
+  let root = Source_root.find () in
+  let fixture =
+    Yojson.Safe.from_file
+      (Filename.concat
+         root
+         "internal/specs/conformance/fixtures/contract-projection.json")
+    |> member "fixtures"
+    |> to_list
+    |> List.find (fun fixture ->
+      fixture |> member "id" |> to_string = "contract.projection.v1")
+  in
+  let expected = fixture |> member "data" |> member "expect" |> member "projection" in
+  (match Sol_cli_contract_projection.events_of_projection expected with
+   | Ok [ event ] ->
+     Windtrap.equal
+       Windtrap.string
+       ~msg:"module name survives the projection"
+       "Charged"
+       event.module_name;
+     Windtrap.equal
+       Windtrap.string
+       ~msg:"topic survives the projection"
+       "payments.charges"
+       event.topic;
+     Windtrap.equal Windtrap.int ~msg:"partitions survive" 3 event.partitions
+   | Ok _ -> Windtrap.fail "expected one event in the fixture projection"
+   | Error reason -> Windtrap.fail ("fixture projection did not parse: " ^ reason));
+  match
+    Sol_cli_contract_projection.events_of_projection
+      (`Assoc [ "version", `Int 2; "events", `List [] ])
+  with
+  | Ok _ -> Windtrap.fail "an unsupported projection version was accepted"
+  | Error _ -> ()
+;;
+
 let%test "contract: an OCaml binding renders its declared fields" =
   test_render_ocaml_binding ()
 ;;
@@ -248,4 +320,12 @@ let%test "contract: drift between an OCaml declaration and its binding is caught
 
 let%test "contract: drift between a TypeScript declaration and its binding is caught" =
   test_typescript_generate_and_check_drift ()
+;;
+
+let%test "contract: Sol-owned projection matches the v1 contract fixture" =
+  test_sol_projection_matches_fixture ()
+;;
+
+let%test "contract: Sol-owned projection parses into reconciliation events" =
+  test_sol_projection_parses_for_reconciliation ()
 ;;

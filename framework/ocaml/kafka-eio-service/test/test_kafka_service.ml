@@ -564,6 +564,70 @@ let test_fabricated_replicas_cannot_satisfy_durability () =
   | Error _ -> ()
 ;;
 
+module Projection_message = struct
+  type t = string
+
+  let topic_name = Kafka_service.topic_name_exn "payments.charges"
+  let schema = {|{"type":"object","properties":{"id":{"type":"string"}}}|}
+  let partitions = 3
+  let key _ = None
+  let encode value = `String value
+  let decode _ = Ok "value"
+end
+
+let test_projection_events () =
+  let event : Kafka_service.Contract.event =
+    { module_name = "Charged"
+    ; topic = "payments.charges"
+    ; partitions = 3
+    ; schema = Projection_message.schema
+    }
+  in
+  let expected =
+    `Assoc
+      [ "version", `Int 1
+      ; ( "events"
+        , `List
+            [ `Assoc
+                [ "module", `String "Charged"
+                ; "topic", `String "payments.charges"
+                ; "partitions", `Int 3
+                ; "schema", `String Projection_message.schema
+                ]
+            ] )
+      ]
+  in
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"the plain event facts produce the v1 projection"
+    (Yojson.Safe.to_string expected)
+    (Yojson.Safe.to_string (Kafka_service.Contract.projection_events [ event ]))
+;;
+
+let test_projection_module () =
+  let expected =
+    `Assoc
+      [ "version", `Int 1
+      ; ( "events"
+        , `List
+            [ `Assoc
+                [ "module", `String "Charged"
+                ; "topic", `String "payments.charges"
+                ; "partitions", `Int 3
+                ; "schema", `String Projection_message.schema
+                ]
+            ] )
+      ]
+  in
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"module projection and plain event projection agree"
+    (Yojson.Safe.to_string expected)
+    (Yojson.Safe.to_string
+       (Kafka_service.Contract.projection
+          [ "Charged", (module Projection_message : Kafka_service.MESSAGE) ]))
+;;
+
 let () =
   let open Windtrap in
   run
@@ -576,6 +640,11 @@ let () =
         ; test "too short" test_wire_too_short
         ; test "magic byte is 0x00" test_wire_magic_byte
         ; test "schema id big-endian" test_wire_schema_id_big_endian
+        ]
+    ; Windtrap.group
+        "contract"
+        [ test "plain event facts project to v1" test_projection_events
+        ; test "module projection agrees with plain facts" test_projection_module
         ]
     ; Windtrap.group
         "url_parser"

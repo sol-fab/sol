@@ -2778,16 +2778,25 @@ let test_contract_job_manifest () =
       ~name:"sol-contract-1"
       ~namespace:"myapp-payments"
       ~image:"sol-registry:5000/myapp/charge-svc:abc123"
-      ~command:[ "/usr/local/bin/contract" ]
-      ~args:[ "--apply" ]
+      ~command:[ "/usr/local/bin/sol" ]
+      ~args:[ "contract"; "apply"; "--projection"; "/etc/sol/contract/projection.json" ]
+      ~projection_configmap:"sol-contract-projection"
     |> render_doc
   in
   assert_contains "contract Job kind" doc "kind: Job";
   assert_contains "contract Job name" doc "name: sol-contract-1";
   assert_contains "contract Job namespace" doc "namespace: myapp-payments";
   assert_contains "contract Job image" doc "sol-registry:5000/myapp/charge-svc:abc123";
-  assert_contains "contract Job command" doc "/usr/local/bin/contract";
-  assert_contains "contract Job args" doc "--apply";
+  assert_contains "contract Job uses the Sol runner" doc "/usr/local/bin/sol";
+  assert_contains "contract Job reads the projected contract" doc "--projection";
+  assert_contains
+    "contract Job mounts the projection ConfigMap"
+    doc
+    "name: sol-contract-projection";
+  assert_contains
+    "contract Job mounts the projection at the Sol-owned path"
+    doc
+    "mountPath: /etc/sol/contract";
   assert_contains "contract Job does not retry" doc "backoffLimit: 0";
   assert_contains "contract Job never restarts" doc "restartPolicy: Never";
   assert_contains "contract Job env names the registry" doc "name: SCHEMA_REGISTRY_URL";
@@ -2807,8 +2816,9 @@ let test_contract_job_manifest () =
       ~name:"sol-contract-tls"
       ~namespace:"myapp-payments"
       ~image:"sol-registry:5000/myapp/charge-svc:abc123"
-      ~command:[ "/usr/local/bin/contract" ]
-      ~args:[ "--apply" ]
+      ~command:[ "/usr/local/bin/sol" ]
+      ~args:[ "contract"; "apply"; "--projection"; "/etc/sol/contract/projection.json" ]
+      ~projection_configmap:"sol-contract-projection"
     |> render_doc
   in
   assert_contains
@@ -2825,15 +2835,12 @@ let test_contract_job_manifest () =
     "envFrom";
   assert_contains "TLS contract Job mounts the CA key" tls_doc "key: KAFKA_SSL_CA_CERT";
   assert_contains "TLS contract Job receives the SASL key" tls_doc "KAFKA_SASL_PASSWORD";
-  (* #1477: the contract Job runs the TypeScript client, whose HTTPS fetch to the Schema
-     Registry needs the platform CA in Node's trust store. The env var and the mount must
-     name the same file, or the fix would point Node at an absent path. *)
   assert_contains
-    "TLS contract Job trusts the platform CA for Node (#1477)"
+    "TLS contract Job carries the Kafka CA location"
     tls_doc
-    "name: NODE_EXTRA_CA_CERTS";
+    "name: KAFKA_SSL_CA_LOCATION";
   assert_contains
-    "and the trust path is the mounted CA file"
+    "the CA location names the mounted CA file"
     tls_doc
     "value: /etc/sol/kafka/ca.crt";
   assert_contains
@@ -2841,7 +2848,11 @@ let test_contract_job_manifest () =
     tls_doc
     "mountPath: /etc/sol/kafka";
   assert_absent
-    "the plaintext contract Job does not widen Node's trust store"
+    "the Sol contract Job does not require Node's CA environment"
+    tls_doc
+    "NODE_EXTRA_CA_CERTS";
+  assert_absent
+    "the plaintext contract Job does not include Node's CA environment"
     doc
     "NODE_EXTRA_CA_CERTS";
   assert_absent
@@ -2854,32 +2865,33 @@ let test_contract_scope_rule () =
   let ocaml_spec = { svc_spec with language = Some Sol_cli_compat.Ocaml } in
   let ts_spec = { worker_spec with language = Some Sol_cli_compat.Typescript } in
   let undeclared = { svc_spec with language = None } in
-  let images services =
-    Sol_cli_contract.reconciliation_images services
-    |> List.map (fun (namespace, image, _) -> namespace, image)
+  let targets kafka services = Sol_cli_contract.reconciliation_targets ~kafka services in
+  let expected =
+    Windtrap.list (Windtrap.pair Windtrap.string (Windtrap.option Windtrap.string))
   in
-  let expected_images = Windtrap.list (Windtrap.pair Windtrap.string Windtrap.string) in
+  let plaintext = Sol_cli_resource_binding.Local_kafka "events" in
   Windtrap.equal
-    expected_images
-    ~msg:"a TypeScript-only scope reconciles its own image"
-    [ "myapp-comms", ts_spec.image ]
-    (images [ ts_spec ]);
+    expected
+    ~msg:"a TypeScript-only scope reconciles once"
+    [ "myapp-comms", None ]
+    (targets plaintext [ ts_spec ]);
   Windtrap.equal
-    expected_images
-    ~msg:"a mixed scope reconciles one image per language"
-    [ "myapp-comms", ts_spec.image; "myapp-payments", ocaml_spec.image ]
-    (images [ ts_spec; ocaml_spec ]);
+    expected
+    ~msg:"a mixed-language scope still reconciles once"
+    [ "myapp-comms", None ]
+    (targets plaintext [ ts_spec; ocaml_spec ]);
   Windtrap.equal
-    expected_images
-    ~msg:"units sharing a language share the workspace projection and one Job"
-    [ "myapp-payments", ocaml_spec.image ]
-    (images
+    expected
+    ~msg:"units sharing a language reconcile once"
+    [ "myapp-payments", None ]
+    (targets
+       plaintext
        [ ocaml_spec; { ocaml_spec with image = "sol-registry:5000/myapp/other:abc123" } ]);
   Windtrap.equal
-    expected_images
-    ~msg:"an undeclared language still reconciles"
-    [ "myapp-payments", undeclared.image ]
-    (images [ undeclared ]);
+    expected
+    ~msg:"an undeclared language still reconciles once"
+    [ "myapp-payments", None ]
+    (targets plaintext [ undeclared ]);
   (* A managed Kafka consumer's contract Job must read the target-scoped delivered
      Secret, never the shared platform Secret. *)
   let kafka_consumer =
@@ -2896,18 +2908,17 @@ let test_contract_scope_rule () =
         ]
     }
   in
+  let managed = Sol_cli_resource_binding.Managed_kafka "events" in
   Windtrap.equal
-    (Windtrap.list (Windtrap.pair Windtrap.string (Windtrap.option Windtrap.string)))
-    ~msg:"the contract Job reads the consumer's delivered Kafka Secret"
+    expected
+    ~msg:"the TLS contract Job reads a consumer's delivered Kafka Secret"
     [ "myapp-comms", Some "prod-aws-us-east-1-kafka-creds" ]
-    (Sol_cli_contract.reconciliation_images [ kafka_consumer ]
-     |> List.map (fun (namespace, _, secret) -> namespace, secret));
+    (targets managed [ kafka_consumer ]);
   Windtrap.equal
-    (Windtrap.list (Windtrap.pair Windtrap.string (Windtrap.option Windtrap.string)))
-    ~msg:"a consumer that is not the first unit of its language still supplies the Secret"
+    expected
+    ~msg:"a consumer that is not first still supplies the delivered Secret"
     [ "myapp-comms", Some "prod-aws-us-east-1-kafka-creds" ]
-    (Sol_cli_contract.reconciliation_images [ ts_spec; kafka_consumer ]
-     |> List.map (fun (namespace, _, secret) -> namespace, secret))
+    (targets managed [ ts_spec; kafka_consumer ])
 ;;
 
 let%test
@@ -3433,13 +3444,11 @@ let%test "environment: an environment is absent from the namespace" =
   test_environment_absent_from_the_namespace ()
 ;;
 
-let%test
-    "contract reconciliation: the contract Job runs the deployed image's contract binary"
-  =
+let%test "contract reconciliation: the contract Job runs the Sol-owned runner" =
   test_contract_job_manifest ()
 ;;
 
-let%test "contract reconciliation: one in-destination Job per language in scope" =
+let%test "contract reconciliation: one Sol-owned Job per target, not per language" =
   test_contract_scope_rule ()
 ;;
 

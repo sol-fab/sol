@@ -80,7 +80,7 @@
       "evidence": {
         "local": "cli/test/rust_framework.sh"
       },
-      "gap": "Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; no local-cluster golden path, no Sol-owned contract reconciliation (W2), and no cloud evidence."
+      "gap": "Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; Sol-owned contract reconciliation is available; no local-cluster golden path and no cloud evidence."
     },
     {
       "id": "rust-worker",
@@ -91,7 +91,7 @@
       "evidence": {
         "local": "cli/test/rust_framework.sh"
       },
-      "gap": "Framework crate and scaffold compile; no Sol-owned contract reconciliation (W2), and no local-cluster or cloud evidence."
+      "gap": "Framework crate and scaffold compile; Sol-owned contract reconciliation is available; no local-cluster or cloud evidence."
     },
     {
       "id": "rust-fn",

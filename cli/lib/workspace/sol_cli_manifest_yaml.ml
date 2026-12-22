@@ -1218,7 +1218,19 @@ let migration_job_doc
     ]
 ;;
 
-let contract_job_doc ~cluster_env ~secret_name ~name ~namespace ~image ~command ~args =
+let contract_job_doc
+      ~cluster_env
+      ~secret_name
+      ~name
+      ~namespace
+      ~image
+      ~command
+      ~args
+      ~projection_configmap
+  =
+  let cluster_env =
+    List.filter (fun (key, _) -> not (String.equal key "NODE_EXTRA_CA_CERTS")) cluster_env
+  in
   let kafka_tls = kafka_tls (kafka_transport_of_config cluster_env) in
   let kafka_keys = kafka_required_secret_keys (kafka_transport_of_config cluster_env) in
   let kafka_secret =
@@ -1277,6 +1289,19 @@ let contract_job_doc ~cluster_env ~secret_name ~name ~namespace ~image ~command 
           ]
       ]
   in
+  let projection_volume =
+    Y.map
+      [ "name", Y.string "contract-projection"
+      ; "configMap", Y.map [ "name", Y.string projection_configmap ]
+      ]
+  in
+  let projection_mount =
+    Y.map
+      [ "name", Y.string "contract-projection"
+      ; "mountPath", Y.string "/etc/sol/contract"
+      ; "readOnly", Y.bool true
+      ]
+  in
   let container =
     Y.map
       ([ "name", Y.string "contract"
@@ -1285,7 +1310,7 @@ let contract_job_doc ~cluster_env ~secret_name ~name ~namespace ~image ~command 
        ; "args", Y.list (List.map Y.quoted args)
        ; "env", Y.list env
        ]
-       @ non_empty_list "volumeMounts" kafka_ca_mounts)
+       @ non_empty_list "volumeMounts" (kafka_ca_mounts @ [ projection_mount ]))
   in
   resource
     ~api_version:"batch/v1"
@@ -1299,7 +1324,9 @@ let contract_job_doc ~cluster_env ~secret_name ~name ~namespace ~image ~command 
                 [ ( "spec"
                   , Y.map
                       ([ "restartPolicy", Y.string "Never" ]
-                       @ non_empty_list "volumes" kafka_ca_volumes
+                       @ non_empty_list
+                           "volumes"
+                           (kafka_ca_volumes @ [ projection_volume ])
                        @ [ "containers", Y.list [ container ] ]) )
                 ] )
           ] )

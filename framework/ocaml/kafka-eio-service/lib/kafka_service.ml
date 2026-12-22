@@ -118,6 +118,37 @@ let resolved_ca_file ca_file =
 ;;
 
 module Schema = struct
+  let check_schema ?ca_file ~net ~clock ~registry_url ~topic_name:name ~schema () =
+    match topic_name name with
+    | Error error -> Error error
+    | Ok topic ->
+      let ca_file = resolved_ca_file ca_file in
+      Kafka_service_schema.Schema.check_schema
+        ?ca_file
+        ~net
+        ~clock
+        ~registry_url
+        ~topic_name:(topic_name_to_string topic)
+        ~schema
+        ()
+      |> Result.map_error (fun message -> Schema_registry (topic, message))
+  ;;
+
+  let register_schema ?ca_file ~net ~clock ~registry_url ~topic_name:name ~schema () =
+    match topic_name name with
+    | Error error -> Error error
+    | Ok topic ->
+      let ca_file = resolved_ca_file ca_file in
+      Kafka_service_schema.register_contract
+        ?ca_file
+        net
+        ~clock
+        ~registry_url
+        ~topic_name:(topic_name_to_string topic)
+        ~schema
+      |> Result.map_error (fun message -> Schema_registry (topic, message))
+  ;;
+
   let check ?ca_file ~net ~clock ~registry_url (module M : MESSAGE) =
     let ca_file = resolved_ca_file ca_file in
     let topic = M.topic_name in
@@ -172,20 +203,36 @@ end
 module Confluent_wire = Confluent_registry.Wire
 
 module Contract = struct
-  let event_json module_name (module M : MESSAGE) =
+  type event =
+    { module_name : string
+    ; topic : string
+    ; partitions : int
+    ; schema : string
+    }
+
+  let event_json event =
     `Assoc
-      [ "module", `String module_name
-      ; "topic", `String (topic_name_to_string M.topic_name)
-      ; "partitions", `Int M.partitions
-      ; "schema", `String M.schema
+      [ "module", `String event.module_name
+      ; "topic", `String event.topic
+      ; "partitions", `Int event.partitions
+      ; "schema", `String event.schema
       ]
   ;;
 
+  let projection_events events =
+    `Assoc [ "version", `Int 1; "events", `List (List.map event_json events) ]
+  ;;
+
+  let event_of_message module_name (module M : MESSAGE) =
+    { module_name
+    ; topic = topic_name_to_string M.topic_name
+    ; partitions = M.partitions
+    ; schema = M.schema
+    }
+  ;;
+
   let projection events =
-    `Assoc
-      [ "version", `Int 1
-      ; "events", `List (List.map (fun (name, m) -> event_json name m) events)
-      ]
+    projection_events (List.map (fun (name, m) -> event_of_message name m) events)
   ;;
 
   let field_string field json =

@@ -239,8 +239,8 @@ let new_worker ?language arg =
        "\nDone.  Replace the stub event contract with a real event, then:";
      Sol_cli_report.app "  cargo build --manifest-path %s/Cargo.toml" dir;
      Sol_cli_report.app
-       "  Note: Sol-owned contract reconciliation is not in place yet; the workspace's \
-        contract step must register the event's schema before the worker starts.");
+       "  Sol reconciles the declared event schema during deployment before the worker \
+        starts.");
   Ok ()
 ;;
 

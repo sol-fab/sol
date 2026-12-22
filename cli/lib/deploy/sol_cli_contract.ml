@@ -1,44 +1,72 @@
 open Result.Syntax
 
-let projection_dir ~workspace = Filename.concat workspace "contract"
-let entry_point ~workspace = Filename.concat (projection_dir ~workspace) "run"
-let has_projection ~workspace = Sys.file_exists (entry_point ~workspace)
-
 type mode =
   | Check
   | Apply
-  | Projection
 
-let mode_arg = function
-  | Check -> "--check"
-  | Apply -> "--apply"
-  | Projection -> "--json"
+let reconcile_events ~net ~clock ~registry_url ~mode events =
+  let messages = ref [] in
+  let failures = ref [] in
+  List.iter
+    (fun (event : Kafka_service.Contract.event) ->
+       let result =
+         match mode with
+         | Check ->
+           Kafka_service.Schema.check_schema
+             ~net
+             ~clock
+             ~registry_url
+             ~topic_name:event.topic
+             ~schema:event.schema
+             ()
+           |> Result.map (fun () ->
+             Printf.sprintf "contract %s: compatible" event.module_name)
+         | Apply ->
+           Kafka_service.Schema.register_schema
+             ~net
+             ~clock
+             ~registry_url
+             ~topic_name:event.topic
+             ~schema:event.schema
+             ()
+           |> Result.map (fun id ->
+             Printf.sprintf "contract %s: registered (schema id %d)" event.module_name id)
+       in
+       match result with
+       | Ok message -> messages := message :: !messages
+       | Error error ->
+         failures
+         := Printf.sprintf
+              "contract %s: %s"
+              event.module_name
+              (Kafka_service.error_to_string error)
+            :: !failures)
+    events;
+  List.rev !messages, List.rev !failures
 ;;
 
-let run ~echo ~workspace ~registry_url ~scope ~mode =
-  if not (has_projection ~workspace)
-  then Ok None
-  else (
-    let cmd =
-      Sol_cli_process.cmd
-        ~cwd:workspace
-        ~env:[ "SCHEMA_REGISTRY_URL", registry_url ]
-        ~timeout_s:300.
-        [ "sh"; "./contract/run"; mode_arg mode; "--scope"; scope ]
-    in
-    match Sol_cli_process.run ~echo cmd with
-    | Ok out -> Ok (Some out.stdout)
-    | Error e -> Error (Sol_cli_process.error_to_string e))
+let reconcile_projection_events ~mode ~registry_url projection =
+  let* events = Sol_cli_contract_projection.events_of_projection projection in
+  Ok
+    (Eio_main.run (fun env ->
+       reconcile_events ~net:env#net ~clock:env#clock ~registry_url ~mode events))
 ;;
 
-let report ~workspace ~registry_url ~scope ~mode =
-  match run ~echo:true ~workspace ~registry_url ~scope ~mode with
-  | Error msg -> Error msg
-  | Ok None -> Ok ()
-  | Ok (Some output) ->
-    let trimmed = String.trim output in
-    if trimmed <> "" then Sol_cli_report.app "%s" trimmed;
-    Ok ()
+let report_reconciliation (messages, failures) =
+  List.iter (fun message -> Sol_cli_report.app "%s" message) messages;
+  match failures with
+  | [] -> Ok ()
+  | failures -> Error (String.concat "\n" failures)
+;;
+
+let report_projection ~registry_url ~mode projection =
+  let* outcome = reconcile_projection_events ~mode ~registry_url projection in
+  report_reconciliation outcome
+;;
+
+let report ~workspace ~registry_url ~mode =
+  let* projection = Sol_cli_contract_projection.of_workspace ~root:workspace in
+  report_projection ~registry_url ~mode projection
 ;;
 
 let print_declared_events events =
@@ -59,7 +87,7 @@ let print_declared_events events =
     events
 ;;
 
-let plan_report ~workspace ~registry_url ~scope =
+let plan_report ~workspace ~registry_url =
   (match Sol_cli_workspace_scan.discover_events ~root:workspace () with
    | Error error ->
      Sol_cli_report.warn
@@ -75,14 +103,13 @@ let plan_report ~workspace ~registry_url ~scope =
        "  registry: not observed (no SCHEMA_REGISTRY_URL; a private registry is only \
         reachable from the destination, and `sol deploy` reconciles it there)\n"
    | registry_url ->
-     (match run ~echo:false ~workspace ~registry_url ~scope ~mode:Check with
-      | Ok (Some output) ->
-        String.split_on_char '\n' output
-        |> List.iter (fun line ->
-          let line = String.trim line in
-          if line <> "" then Sol_cli_report.app "  %s" line)
-      | Ok None -> ()
-      | Error msg -> Sol_cli_report.app "  registry: not observed -- %s" msg));
+     (match Sol_cli_contract_projection.of_workspace ~root:workspace with
+      | Error error -> Sol_cli_report.app "  registry: not observed -- %s" error
+      | Ok projection ->
+        (match reconcile_projection_events ~mode:Check ~registry_url projection with
+         | Error error -> Sol_cli_report.app "  registry: not observed -- %s" error
+         | Ok (messages, failures) ->
+           List.iter (fun line -> Sol_cli_report.app "  %s" line) (messages @ failures))));
   Ok ()
 ;;
 
@@ -101,38 +128,49 @@ let kafka_secret_name (spec : Sol_cli_deployment_plan.service_spec) =
     keys
 ;;
 
-let reconciliation_images services =
-  let seen = ref [] in
-  List.filter_map
-    (fun (spec : Sol_cli_deployment_plan.service_spec) ->
-       if List.mem spec.Sol_cli_deployment_plan.language !seen
-       then None
-       else (
-         seen := spec.Sol_cli_deployment_plan.language :: !seen;
-         let namespace =
-           Sol_cli_deployment_plan.namespace_to_string
-             spec.Sol_cli_deployment_plan.namespace
-         in
-         (* The contract Job reconciles the workspace projection, so it needs the
-            Kafka delivery of any consumer in this namespace — not merely the first
-            unit that happens to share the language. *)
-         let kafka_secret =
-           services
-           |> List.find_map (fun (candidate : Sol_cli_deployment_plan.service_spec) ->
-             if
-               candidate.Sol_cli_deployment_plan.consumes_kafka
-               && String.equal
-                    (Sol_cli_deployment_plan.namespace_to_string
-                       candidate.Sol_cli_deployment_plan.namespace)
-                    namespace
-             then kafka_secret_name candidate
-             else None)
-         in
-         Some (namespace, spec.Sol_cli_deployment_plan.image, kafka_secret)))
+let reconciliation_targets ~kafka services =
+  let namespaces =
     services
+    |> List.map (fun (spec : Sol_cli_deployment_plan.service_spec) ->
+      Sol_cli_deployment_plan.namespace_to_string spec.namespace)
+    |> List.sort_uniq String.compare
+  in
+  let secret_for_namespace namespace =
+    services
+    |> List.find_map (fun (spec : Sol_cli_deployment_plan.service_spec) ->
+      if
+        spec.consumes_kafka
+        && String.equal
+             (Sol_cli_deployment_plan.namespace_to_string spec.namespace)
+             namespace
+      then kafka_secret_name spec
+      else None)
+  in
+  match
+    Sol_cli_manifest.kafka_transport_of_config
+      (Sol_cli_resource_binding.kafka_config kafka)
+  with
+  | Sol_cli_manifest.Sasl_ssl ->
+    (match
+       List.find_map
+         (fun namespace ->
+            match secret_for_namespace namespace with
+            | Some secret -> Some (namespace, Some secret)
+            | None -> None)
+         namespaces
+     with
+     | Some target -> [ target ]
+     | None ->
+       (match namespaces with
+        | namespace :: _ -> [ namespace, None ]
+        | [] -> []))
+  | Sol_cli_manifest.Plaintext ->
+    (match namespaces with
+     | namespace :: _ -> [ namespace, secret_for_namespace namespace ]
+     | [] -> [])
 ;;
 
-let reconcile_in_destination ~ctx ~kafka ~secret_name ~namespace ~image =
+let reconcile_in_destination ~ctx ~kafka ~secret_name ~namespace ~image ~projection =
   (* The Job consumes the same resolved selection and delivered Secret as workload
      rendering. It reads only the keys the transport requires, never every key in the
      Secret. *)
@@ -156,20 +194,23 @@ let reconcile_in_destination ~ctx ~kafka ~secret_name ~namespace ~image =
            ())
   in
   match
-    Sol_cli_migration_job.submit_doc
+    Sol_cli_migration_job.submit_contract
       ~ctx
       ~namespace
       ~name_prefix:"sol-contract"
       ~label:"contract"
-      (fun ~name ->
+      ~files:[ "projection.json", projection ]
+      (fun ~name ~configmap_name ->
          Sol_cli_manifest.contract_job_doc
            ~cluster_env:(kafka_config @ Sol_cli_manifest.telemetry_env)
            ~secret_name
            ~name
            ~namespace
            ~image
-           ~command:[ "/usr/local/bin/contract" ]
-           ~args:[ "--apply" ])
+           ~command:[ "/usr/local/bin/sol" ]
+           ~args:
+             [ "contract"; "apply"; "--projection"; "/etc/sol/contract/projection.json" ]
+           ~projection_configmap:configmap_name)
   with
   | Error e -> Error ("could not start the contract reconciliation Job: " ^ e)
   | Ok job ->

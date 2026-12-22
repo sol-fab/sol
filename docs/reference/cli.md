@@ -94,7 +94,10 @@ No positional: the command acts on the workspace, and a target or scope is a nar
 |---|---|---|---|---|
 | `sol assets` | — | — | documented | Show where this sol's own assets come from (a source |
 | `sol ci init` | PROVIDER | `--force` | documented | Write the supported CI workflow into the current |
+| `sol contract apply` | — | `--projection=PATH` | documented | Set FULL compatibility and register every |
+| `sol contract check` | — | `--projection=PATH` | documented | Check that every declared schema is compatible |
 | `sol contract generate` | — | `--check` | documented | Generate application peer and event bindings |
+| `sol contract project` | — | — | documented | Print the language-neutral v1 contract |
 | `sol migrate rollback` | — | `--dir=DIR`, `--table=TABLE` | documented | Roll back the last applied migration |
 | `sol migrate status` | — | `--dir=DIR`, `--json`, `--table=TABLE` | documented | Show per-file applied/pending status, and drift |
 | `sol new event` | TEAM/NAME | — | documented | Add a typed Kafka event contract to the current |

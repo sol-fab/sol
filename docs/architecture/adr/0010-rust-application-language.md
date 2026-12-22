@@ -131,10 +131,8 @@ This decision establishes:
 
 The first increment deliberately does **not** add:
 
-- Sol-owned contract reconciliation (W2 of the implementation plan): until it
-  lands, deployment still expects a workspace-supplied `contract/run` entry
-  point, so a Rust-only workspace has no delivered registration step. The fix
-  is that platform workstream, not a Rust-specific runner;
+- a Rust contract runner: Sol-owned contract reconciliation (W2) is the
+  platform path, so Rust runtimes do not provide one;
 - `sol-jobs` or `sol-outbox` crates;
 - OTLP/Tempo span export (trace propagation is implemented, export is not);
 - user-JWT or API-key route authentication (workload identity is);

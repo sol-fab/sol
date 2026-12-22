@@ -44,7 +44,7 @@ export PATH="$PWD/sol-vX.Y.Z/bin:$PATH"   # add to ~/.bashrc or ~/.zshrc
 sol assets                                # where this sol's assets come from, and that each is there
 ```
 
-The archive's top directory is an installation prefix: `bin/sol`, and `share/sol/vX.Y.Z/` with the platform assets that version uses (Terraform roots, Helm values, Grafana dashboards) and the digest of its migration-runner image. The binary uses those and nothing else, so no `SOL_HOME` or clone is needed to run it. It needs glibc 2.35+ (Ubuntu 22.04 or newer) and `libpq5`/`libgmp10`. The install can be read-only: Sol copies the Terraform roots into a working directory per target under `~/.local/share/sol/terraform/` and runs there. Generated OCaml workspaces also need no checkout: they pin the framework to the release revision and `opam install . --deps-only` fetches that commit (see the note under Part 2).
+The archive's top directory is an installation prefix: `bin/sol`, and `share/sol/vX.Y.Z/` with the platform assets that version uses (Terraform roots, Helm values, Grafana dashboards) and the digest of its migration-runner image. The binary uses those and nothing else, so no `SOL_HOME` or clone is needed to run it. It needs glibc 2.35+ (Ubuntu 22.04 or newer) and `librdkafka1`/`libpq5`/`libgmp10`. The install can be read-only: Sol copies the Terraform roots into a working directory per target under `~/.local/share/sol/terraform/` and runs there. Generated OCaml workspaces also need no checkout: they pin the framework to the release revision and `opam install . --deps-only` fetches that commit (see the note under Part 2).
 
 > **Build from source:** See the repository README for the pinned support-package setup and current build commands.
 

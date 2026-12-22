@@ -712,6 +712,7 @@ let test_tls_contract_job_refuses_before_submission_without_delivered_inputs () 
         ~secret_name:(Some "prod-aws-us-east-1-kafka-creds")
         ~namespace:"payments"
         ~image:"contract-image"
+        ~projection:{|{"version":1,"events":[]}|}
     with
     | Ok () -> Windtrap.fail "TLS contract Job started without delivered Kafka inputs"
     | Error message ->

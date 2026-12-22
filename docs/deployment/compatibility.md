@@ -116,8 +116,8 @@ These are gaps in the evidence table, not exclusions from the contract:
 - TypeScript function and worker-readiness source is complete in
   `sol-typescript#19/#20` but the packages are unpublished, so `main` cannot
   install them yet.
-- Rust is local-only evidence: the framework crates and scaffolds build, but
-  Sol-owned contract reconciliation has not landed and there is no local-cluster
+- Rust is local-only evidence: the framework crates and scaffolds build and
+  Sol-owned contract reconciliation is available, but there is no local-cluster
   golden path yet, and Rust has no cloud or production-profile evidence
   (`internal/specs/rust-capability-inventory.md`).
 - AWS's independent Kafka delivery observation is blocked (#1593).

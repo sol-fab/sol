@@ -585,7 +585,6 @@ app/checkout/checkout_svc/       ← OCaml HTTP service (GET /quote, ingress exp
 app/comms/notify_worker/         ← OCaml Kafka consumer (subscribes to Charged)
 app/demo_ts/order_svc/           ← TypeScript HTTP service demo
 app/demo_ts/fulfillment_worker/  ← TypeScript worker demo
-contract/                        ← the OCaml contract projection program (`contract/run`)
 db/migrations/                   ← SQL migration files (0005/0006 are the scenario's namespaces)
 ```
 
