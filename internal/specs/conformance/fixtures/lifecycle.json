@@ -1,0 +1,219 @@
+{
+  "suite": "sol-conformance",
+  "version": 1,
+  "capability": "lifecycle",
+  "normative_sources": [
+    "docs/reference/runtime.md",
+    "internal/specs/framework-conventions.md",
+    "framework/ocaml/sol-svc/sol-svc.md",
+    "framework/ocaml/sol-worker/sol-worker.md",
+    "framework/ocaml/sol-fn/sol-fn.md"
+  ],
+  "fixtures": [
+    {
+      "id": "svc.built_in_endpoints",
+      "summary": "A -svc binds PORT and serves /healthz, /readyz and Prometheus /metrics.",
+      "layer": "core",
+      "data": {
+        "primitive": "svc",
+        "env": {
+          "PORT": "$PORT"
+        },
+        "steps": [
+          {
+            "action": "http_request",
+            "method": "GET",
+            "path": "/healthz",
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "action": "http_request",
+            "method": "GET",
+            "path": "/readyz",
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "action": "http_request",
+            "method": "GET",
+            "path": "/metrics",
+            "expect": {
+              "status": 200,
+              "content_type_prefix": "text/plain; version=0.0.4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "svc.sigterm_readiness_and_shutdown",
+      "summary": "SIGTERM turns /readyz to 503, keeps serving for the shutdown delay, then drains and exits.",
+      "layer": "core",
+      "data": {
+        "primitive": "svc",
+        "env": {
+          "PORT": "$PORT"
+        },
+        "shutdown_delay_s": 5,
+        "drain_timeout_s": 30,
+        "steps": [
+          {
+            "action": "http_request",
+            "method": "GET",
+            "path": "/readyz",
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "action": "send_signal",
+            "signal": "SIGTERM"
+          },
+          {
+            "action": "http_request",
+            "method": "GET",
+            "path": "/readyz",
+            "expect": {
+              "status": 503
+            },
+            "within_ms": 1000
+          },
+          {
+            "action": "wait_exit",
+            "expect": {
+              "exit_code": 0
+            },
+            "within_ms": 40000
+          }
+        ]
+      }
+    },
+    {
+      "id": "worker.health_endpoints",
+      "summary": "A -worker serves /metrics and /livez on its metrics port.",
+      "layer": "broker",
+      "data": {
+        "primitive": "worker",
+        "env": {
+          "METRICS_PORT": "$METRICS_PORT"
+        },
+        "steps": [
+          {
+            "action": "http_request",
+            "port": "$METRICS_PORT",
+            "method": "GET",
+            "path": "/metrics",
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "action": "http_request",
+            "port": "$METRICS_PORT",
+            "method": "GET",
+            "path": "/livez",
+            "expect": {
+              "status": 200
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "worker.assignment_readiness",
+      "summary": "A consuming worker is not ready until the broker assigns it partitions.",
+      "layer": "broker",
+      "data": {
+        "primitive": "worker",
+        "env": {
+          "METRICS_PORT": "$METRICS_PORT"
+        },
+        "steps": [
+          {
+            "action": "http_request",
+            "port": "$METRICS_PORT",
+            "method": "GET",
+            "path": "/readyz",
+            "expect": {
+              "status": 503
+            },
+            "before": "partition_assignment"
+          },
+          {
+            "action": "await_event",
+            "event": "partition_assignment",
+            "timeout_ms": 30000
+          },
+          {
+            "action": "http_request",
+            "port": "$METRICS_PORT",
+            "method": "GET",
+            "path": "/readyz",
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "action": "http_request",
+            "port": "$METRICS_PORT",
+            "method": "GET",
+            "path": "/livez",
+            "expect": {
+              "status": 200
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "worker.on_ready_once",
+      "summary": "The framework calls on_ready exactly once when the broker assigns partitions.",
+      "layer": "broker",
+      "data": {
+        "primitive": "worker",
+        "given": {
+          "handler_registers_on_ready": true
+        },
+        "expect": {
+          "on_ready_count": 1,
+          "after": "partition_assignment"
+        }
+      }
+    },
+    {
+      "id": "fn.exit_codes",
+      "summary": "A -fn exits 0 on success, non-zero on failure and 130 on SIGTERM/SIGINT.",
+      "layer": "core",
+      "data": {
+        "primitive": "fn",
+        "steps": [
+          {
+            "action": "run_function",
+            "outcome": "ok",
+            "expect": {
+              "exit_code": 0
+            }
+          },
+          {
+            "action": "run_function",
+            "outcome": "error",
+            "expect": {
+              "exit_code_nonzero": true
+            }
+          },
+          {
+            "action": "run_function",
+            "outcome": "ok",
+            "send_signal": "SIGTERM",
+            "expect": {
+              "exit_code": 130
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

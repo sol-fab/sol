@@ -5,7 +5,10 @@ type rule =
   | Skip_if_exists
   | Patch_modules of string
 
-let kinds = [ "workspace"; "svc"; "worker"; "fn"; "event" ]
+let kinds =
+  [ "workspace"; "svc"; "svc-rs"; "worker"; "worker-rs"; "fn"; "fn-rs"; "event" ]
+;;
+
 let dir_of ~root ~kind = Filename.concat root kind
 
 let plan ~root ~kind =

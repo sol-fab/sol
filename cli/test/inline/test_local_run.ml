@@ -301,6 +301,79 @@ let ts_workspace =
   ("sol.yml", "services:\n  order_svc:\n    language: typescript\n") :: typescript_unit
 ;;
 
+let rust_unit =
+  [ ( "app/api/refund_svc/Cargo.toml"
+    , {|[package]
+name = "refund-svc"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "refund-svc"
+path = "src/main.rs"
+|}
+    )
+  ; "app/api/refund_svc/Dockerfile", dockerfile
+  ; "app/api/refund_svc/sol.toml", ""
+  ]
+;;
+
+let rust_workspace =
+  ("sol.yml", "services:\n  refund_svc:\n    language: rust\n") :: rust_unit
+;;
+
+let test_rust_unit_builds_with_cargo_and_runs_target_binary () =
+  with_workspace rust_workspace
+  @@ fun root ->
+  let facts = facts_of root in
+  match Sol_cli_local_run.plan ~root ~facts (services_of facts) with
+  | Error errors ->
+    Windtrap.fail
+      ("plan failed: " ^ String.concat "; " (List.map (fun (l, m) -> l ^ " " ^ m) errors))
+  | Ok plan ->
+    (match plan.builds with
+     | [ build ] ->
+       check_strings
+         "builds the unit through its Cargo manifest"
+         [ "cargo"; "build"; "--manifest-path"; "app/api/refund_svc/Cargo.toml" ]
+         build.argv;
+       check_string "from the workspace root" "" build.cwd
+     | builds ->
+       Windtrap.fail (Printf.sprintf "expected one build, got %d" (List.length builds)));
+    (match plan.launches with
+     | [ launch ] ->
+       check_strings
+         "runs the cargo target binary"
+         [ "app/api/refund_svc/target/debug/refund-svc" ]
+         launch.launch.argv;
+       check_string "from the workspace root" "" launch.launch.cwd;
+       check_string
+         "artifact"
+         "app/api/refund_svc/target/debug/refund-svc"
+         launch.artifact;
+       check_bool "declared Rust" true (launch.language = Sol_cli_compat.Rust)
+     | launches ->
+       Windtrap.fail (Printf.sprintf "expected one launch, got %d" (List.length launches)))
+;;
+
+let test_a_rust_unit_without_a_cargo_manifest_is_refused () =
+  with_workspace
+    [ "sol.yml", "services:\n  refund_svc:\n    language: rust\n"
+    ; "app/api/refund_svc/Dockerfile", dockerfile
+    ; "app/api/refund_svc/sol.toml", ""
+    ]
+  @@ fun root ->
+  let facts = facts_of root in
+  match Sol_cli_local_run.plan ~root ~facts (services_of facts) with
+  | Ok _ -> Windtrap.fail "expected a Rust unit without Cargo.toml to be refused"
+  | Error ((_, message) :: _) ->
+    check_bool
+      "names the missing manifest"
+      true
+      (Sol_cli_string.contains ~needle:"Cargo.toml" message)
+  | Error [] -> Windtrap.fail "expected a refusal naming the missing manifest"
+;;
+
 let test_typescript_unit_builds_through_npm_and_runs_node () =
   with_workspace ts_workspace
   @@ fun root ->
@@ -664,6 +737,10 @@ let%test "adapters: a TypeScript unit builds through npm and runs node" =
   test_typescript_unit_builds_through_npm_and_runs_node ()
 ;;
 
+let%test "adapters: a Rust unit builds with cargo and runs the target binary" =
+  test_rust_unit_builds_with_cargo_and_runs_target_binary ()
+;;
+
 let%test "adapters: a standalone TypeScript unit is its own project" =
   test_a_standalone_typescript_unit_is_its_own_project ()
 ;;
@@ -698,6 +775,10 @@ let%test "refusals: an undeclared workload" = test_an_undeclared_workload_is_ref
 
 let%test "refusals: a TypeScript unit with no package.json" =
   test_a_typescript_unit_without_a_package_is_refused ()
+;;
+
+let%test "refusals: a Rust unit with no Cargo.toml" =
+  test_a_rust_unit_without_a_cargo_manifest_is_refused ()
 ;;
 
 let%test "refusals: TypeScript dependencies that are not installed" =

@@ -3,7 +3,9 @@
 - **Status:** Accepted
 - **Date:** 2026-10-23
 - **Source:** operator decision (pre-alpha product contract review)
-- **Related:** DEC-022 (language parity), DEC-025 (framework distribution),
+- **Related:** ADR 0010 (Rust as a first-class language), ADR 0011 (platform
+  policy and capability status), DEC-022 (language parity), DEC-025 (framework
+  distribution),
   DEC-026 (production profile; provider/language scope superseded here),
   DEC-028 (worker readiness), DEC-057 (installation/environment and the OSS
   boundary), DEC-058 (deploy identity), DEC-062 (workload authorization),
@@ -44,13 +46,13 @@ is the point to make the contract right rather than preserve the first target.
 contract. The old AWS/OCaml-only text is development history in Git; it is not a
 compatibility constraint. There is no second version and no migration path.
 
-### 2. Supported combinations
+### 2. Contract combinations
 
 The contract covers:
 
-- **local** development: OCaml and TypeScript; `-svc`, `-worker`, `-fn`;
-- **AWS** production target: the same six language/primitive combinations;
-- **GCP** production target: the same six combinations.
+- **local** development: OCaml, TypeScript and Rust; `-svc`, `-worker`, `-fn`;
+- **AWS** production target: the same nine language/primitive combinations;
+- **GCP** production target: the same nine combinations.
 
 The target is one complete contract across both clouds and both languages. The
 current evidence for each combination is tracked separately; it is not a
@@ -80,8 +82,8 @@ to measure, not an SLA.
 is invoked on a schedule or manually (a Job created from the CronJob). It has no
 HTTP server and no Kafka consumer-group lifecycle. It exposes exit codes
 0/1/130, schedule/concurrency/backoff configuration, Pushgateway metrics, logs
-and traces. The same contract applies to OCaml and TypeScript, on local, AWS and
-GCP.
+and traces. The same contract applies to OCaml, TypeScript and Rust, on local,
+AWS and GCP.
 
 `Fn.Lambda` is framework-only/experimental. It is not a Sol deployment mode and
 is not part of the contract. If a serverless deployment mode is ever added, it is
@@ -101,10 +103,11 @@ cross-environment observability plane is not part of this contract.
 
 ### 6. Language parity
 
-TypeScript has the same documented runtime contract as OCaml: readiness,
-shutdown and drain, workload identity, peer calls, and the three primitives.
-Implementation may differ; the user-visible contract may not. A capability is
-not marked "OCaml only" merely because its TypeScript implementation is later.
+TypeScript and Rust have the same documented runtime contract as OCaml:
+readiness, shutdown and drain, workload identity, peer calls, and the three
+primitives. Implementation may differ; the user-visible contract may not. A
+capability is not marked "OCaml only" merely because its TypeScript or Rust
+implementation is later.
 
 ### 7. Evidence, not tiers
 
@@ -116,6 +119,14 @@ TypeScript parity is incomplete, without redefining the contract.
 
 A release policy may later consume the same evidence. This decision does not
 create one.
+
+[ADR 0011](0011-platform-policy-and-language-adapters.md) defines how this
+evidence is communicated without turning it into a support tier. "First-class
+language" remains membership in the contract; a capability's status
+(Experimental, Supported or Production-qualified) is a separate,
+evidence-derived statement scoped to the capability and environment, and is
+revocable. The evidence table is the measurement; the capability status is a
+derived, limited statement of what the evidence establishes.
 
 ### 8. Provider differences
 

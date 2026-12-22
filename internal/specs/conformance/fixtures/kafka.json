@@ -1,0 +1,187 @@
+{
+  "suite": "sol-conformance",
+  "version": 1,
+  "capability": "kafka",
+  "normative_sources": [
+    "internal/specs/framework-conventions.md",
+    "framework/ocaml/kafka-eio-service/kafka-eio-service.md",
+    "framework/ocaml/sol-worker/sol-worker.md",
+    "docs/reference/runtime.md"
+  ],
+  "fixtures": [
+    {
+      "id": "kafka.wire_format.round_trip",
+      "summary": "A JSON payload is framed as magic 0x00, big-endian schema id, then JSON.",
+      "layer": "core",
+      "data": {
+        "cases": [
+          {
+            "schema_id": 42,
+            "json": "{\"id\":\"abc\"}",
+            "frame_hex": "000000002a7b226964223a22616263227d"
+          },
+          {
+            "schema_id": 1,
+            "json": "{}",
+            "frame_hex": "00000000017b7d"
+          }
+        ]
+      }
+    },
+    {
+      "id": "kafka.wire_format.invalid_frames",
+      "summary": "Frames shorter than the header or with a non-zero magic byte are rejected.",
+      "layer": "core",
+      "data": {
+        "cases": [
+          {
+            "bytes_hex": "000000",
+            "error_contains": "too short"
+          },
+          {
+            "bytes_hex": "0100000001",
+            "error_contains": "magic"
+          }
+        ]
+      }
+    },
+    {
+      "id": "kafka.topic.partition_contract",
+      "summary": "Topics are created at the declared partition count and an existing larger count is refused.",
+      "layer": "broker",
+      "data": {
+        "cases": [
+          {
+            "given": {
+              "declared_partitions": 3,
+              "existing_partitions": null
+            },
+            "expect": {
+              "topic_created_with_partitions": 3
+            }
+          },
+          {
+            "given": {
+              "declared_partitions": 3,
+              "existing_partitions": 3
+            },
+            "expect": {
+              "ok": true
+            }
+          },
+          {
+            "given": {
+              "declared_partitions": 3,
+              "existing_partitions": 5
+            },
+            "expect": {
+              "error": "partition_count_reduction"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "kafka.dlq.canonical_group",
+      "summary": "The DLQ topic is <source>.<canonical-group>.dlq with a short MD5 of the original group id.",
+      "layer": "core",
+      "data": {
+        "cases": [
+          {
+            "source": "orders",
+            "group_id": "payments",
+            "dlq_topic": "orders.payments-84d5eaf713c9.dlq"
+          },
+          {
+            "source": "orders",
+            "group_id": "sol-demo-ts-fulfillment-worker",
+            "dlq_topic": "orders.sol-demo-ts-fulfillment-worker-a239c8cce37d.dlq"
+          },
+          {
+            "source": "orders",
+            "group_id": "pay.ments",
+            "dlq_topic": "orders.pay-ments-7fdf0182eaa2.dlq"
+          },
+          {
+            "source": "orders",
+            "group_id": "pay_ments",
+            "dlq_topic": "orders.pay-ments-560412a8b35d.dlq"
+          }
+        ]
+      }
+    },
+    {
+      "id": "kafka.dlq.decode_failure_headers",
+      "summary": "A DLQ record preserves the original headers; reading it yields the fresh X-Sol-Decode-Error and X-Sol-Origin-Group values. Header ordering and duplicate old copies are not normative.",
+      "layer": "core",
+      "data": {
+        "given": {
+          "original_headers": {
+            "X-Sol-Decode-Error": "old",
+            "traceparent": "00-child",
+            "X-Sol-Origin-Group": "old-group"
+          },
+          "decode_error": "bad json",
+          "group_id": "orders-group"
+        },
+        "expect": {
+          "header_values": {
+            "X-Sol-Decode-Error": "bad json",
+            "X-Sol-Origin-Group": "orders-group",
+            "traceparent": "00-child"
+          }
+        }
+      }
+    },
+    {
+      "id": "kafka.worker.outcome_vocabulary",
+      "summary": "The worker outcome vocabulary is exactly Ack or Fail; there is no message-level retry.",
+      "layer": "broker",
+      "data": {
+        "rules": [
+          {
+            "outcome": "Ack",
+            "then": [
+              "commit the source offset",
+              "count sol_worker_messages_total{status=\"ok\"} once the commit succeeds"
+            ]
+          },
+          {
+            "outcome": "Fail",
+            "then": [
+              "do not commit the source offset",
+              "count sol_worker_messages_total{status=\"fail\"}",
+              "stop the consumer and return a normal process exit",
+              "do not republish the record or rerun the handler for retry"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kafka.decode_error.route_to_dlq",
+      "summary": "A framework decode failure is parked raw on the group DLQ and its source offset is acknowledged only after the publish succeeds.",
+      "layer": "broker",
+      "data": {
+        "given": {
+          "decode_error_policy": "RouteToDlq",
+          "source_topic": "orders",
+          "group_id": "payments",
+          "payload": "not-a-confluent-frame"
+        },
+        "expect": {
+          "dlq_topic": "orders.payments-84d5eaf713c9.dlq",
+          "record": [
+            "raw bytes unchanged",
+            "original key unchanged",
+            "original headers preserved",
+            "X-Sol-Decode-Error present",
+            "X-Sol-Origin-Group equals the original group id"
+          ],
+          "source_offset": "committed only after the DLQ publish succeeds",
+          "counter": "sol_worker_decode_errors_total increments"
+        }
+      }
+    }
+  ]
+}

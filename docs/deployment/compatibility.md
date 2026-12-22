@@ -2,20 +2,29 @@
 
 This is the exact supported set for the one product contract described in
 [ADR 0009](../architecture/adr/0009-one-product-contract.md). It covers local
-development and the AWS and GCP production targets, in OCaml and TypeScript, for
-`-svc`, `-worker` and `-fn`.
+development and the AWS and GCP production targets, in OCaml, TypeScript and
+Rust, for `-svc`, `-worker` and `-fn`.
 
 **The contract applies to every combination.** A target that selects the profile
 and resolves outside the set below fails preflight before anything is mutated;
 there is no "accepted but unverified" outcome (DEC-026 §4).
 
 The production preflight currently admits a provider or language only when its
-evidence exists. Today it admits AWS and OCaml and refuses GCP and TypeScript.
+evidence exists. Today it admits AWS and OCaml and refuses GCP, TypeScript and
+Rust.
 That refusal is an **evidence gate, not a support tier**: the README's
 [Support and conformance](../../README.md#support-and-conformance) table records
 which cells are proven, partial or missing. A provider or language is admitted
 when its row becomes production evidence; the contract does not change when that
 happens.
+
+This page records the contract and its evidence gates. It does not by itself
+assign user-facing capability status: **Experimental**, **Supported** and
+**Production-qualified** are derived from conformance and qualification
+evidence as defined in [ADR 0011](../architecture/adr/0011-platform-policy-and-language-adapters.md).
+A language being in the contract is not a claim that every capability is
+Supported. The initial normative fixtures are under
+[`internal/specs/conformance/`](../../internal/specs/conformance/README.md).
 
 ## Guarantee layers
 
@@ -35,13 +44,13 @@ not an end-to-end availability SLO. Sol does not promise an availability
 percentage. The numeric bounds in the qualification matrix are targets to
 measure.
 
-## Supported combinations
+## Contract combinations
 
-| Environment | OCaml | TypeScript |
-|---|---|---|
-| local (`sol local deploy`, `sol local run`) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript function runtime lands |
-| AWS (`aws/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript function runtime and readiness parity land |
-| GCP (`gcp/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript function runtime and readiness parity land |
+| Environment | OCaml | TypeScript | Rust |
+|---|---|---|---|
+| local (`sol local deploy`, `sol local run`) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript function runtime lands | `-svc`, `-worker`, `-fn` (pre-qualification) |
+| AWS (`aws/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript function runtime and readiness parity land | `-svc`, `-worker`, `-fn` once registered and qualified |
+| GCP (`gcp/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript function runtime and readiness parity land | `-svc`, `-worker`, `-fn` once registered and qualified |
 
 Local is development by design. AWS and GCP are both contracted at the production
 profile. BYO is a development/experimental driver, not a production target.
@@ -85,6 +94,8 @@ does not need `$SOL_HOME` or a Sol source checkout to build.
 | Tempo chart | 2.3.0 | `platform/shared/components.json` (`versions`) |
 | Prometheus chart | 25.20.1 | `platform/shared/components.json` (`versions`) |
 | TypeScript framework | `@sol-fab/svc` 0.3.0, `@sol-fab/worker` 0.1.0, `@sol-fab/kafka` 0.5.2, `@sol-fab/obs` 0.4.0, `@sol-fab/jobs` 0.1.2, `@sol-fab/outbox` 0.1.0, `@sol-fab/retry` 0.1.0 | the workspace manifests; the example demo still pins `@sol-fab/svc` 0.2.0 (a tracked gap) |
+| Rust framework | `sol-obs`, `sol-retry`, `sol-kafka`, `sol-svc`, `sol-worker`, `sol-fn` at the Sol revision (pre-alpha; not yet published to crates.io) | the workspace unit's `Cargo.toml`, by immutable git revision |
+| Rust | `>= 1.88`; generated Dockerfiles pin the toolchain at 1.90.0 | the generated `Dockerfile`; ADR 0010 |
 | TypeScript `-fn` | not published yet; the contract requires the same run-once CronJob contract as OCaml | tracked in the README support table |
 | Workspace framework deps | per-workspace immutable pins (DEC-025) | the workspace's `dune-project`, `*.opam`, `package-lock.json` |
 
@@ -105,6 +116,10 @@ These are gaps in the evidence table, not exclusions from the contract:
 - TypeScript function and worker-readiness source is complete in
   `sol-typescript#19/#20` but the packages are unpublished, so `main` cannot
   install them yet.
+- Rust is local-only evidence: the framework crates and scaffolds build, but
+  Sol-owned contract reconciliation has not landed and there is no local-cluster
+  golden path yet, and Rust has no cloud or production-profile evidence
+  (`internal/specs/rust-capability-inventory.md`).
 - AWS's independent Kafka delivery observation is blocked (#1593).
 - Per-target Grafana TLS+OIDC configuration is implemented and guarded; live
   login and dashboard visibility remain the qualification evidence.

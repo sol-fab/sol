@@ -11,6 +11,9 @@ node_modules/
 *.log
 *.csexp
 *.csexp.old
+target/
+.cargo-home/
+conformance-results/
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 .terraform/

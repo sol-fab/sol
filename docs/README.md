@@ -70,7 +70,7 @@ never needs a source checkout to complete the ordinary path.
 - **Application model** — workspaces, domains, units, events; how a Sol
   application is organised. *DOCS-027.*
 - **The three primitives** — `-svc`, `-worker`, `-fn`; when to use each. *DOCS-027.*
-- **Language guides** — OCaml and TypeScript as first-class application
+- **Language guides** — OCaml, TypeScript and Rust as first-class application
   languages, and the parity contract between them (`DEC-022`). *DOCS-027.*
 
 ### 3. Deployment
@@ -121,6 +121,7 @@ set, rollback, diagnostics, the operational UIs, destroy, and uninstall.
 - **Factory pipeline** — [`architecture/devops-pipeline.md`](architecture/devops-pipeline.md).
 - **Resource ownership** — [`architecture/ownership.md`](architecture/ownership.md): what proves Sol owns a resource, per domain, and where each rule is enforced.
 - **Observability design** — [`architecture/observability-design.md`](architecture/observability-design.md).
+- **Platform policy and language adapters** — [ADR 0011](architecture/adr/0011-platform-policy-and-language-adapters.md): ownership boundaries, capability status and the language-multiplication invariant.
 - **Architecture decision records** — [`architecture/adr/`](architecture/adr/).
 
 ## Conventions

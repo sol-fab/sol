@@ -6,8 +6,8 @@ This tutorial walks through building and running a real multi-service applicatio
 
 ## What Sol is
 
-Sol is a production platform for backend services, written in **OCaml or
-TypeScript** — both are first-class application languages on one
+Sol is a production platform for backend services, written in **OCaml,
+TypeScript or Rust** — all are first-class application languages on one
 language-neutral platform. It gives you three service primitives:
 
 - **`-svc`** — a long-running HTTP service with routes, auth, and a `/healthz` endpoint
@@ -83,7 +83,7 @@ Each forward is observed until the addressed local port is actually owned by it;
 `sol.yml`'s `services:` block is where a workload says what it is implemented in. `sol new` records `language: ocaml` for the unit it just generated — it knows what it wrote — and nothing infers a language from a `package.json`, a `dune` file or a directory name (DEC-022 §7). A unit you authored by hand declares it once; `sol check` warns when one has not:
 
 ```text
-warning: sol.yml: ledger_worker declares no language; add `language: ocaml` (or typescript) under services.ledger_worker in sol.yml
+warning: sol.yml: ledger_worker declares no language; add `language: ocaml` (or typescript, rust) under services.ledger_worker in sol.yml
 ```
 
 ### Local iteration with `sol local run`
@@ -121,7 +121,7 @@ Sol supplies these local values rather than inheriting resource credentials from
 
 | | `sol local run` | `sol local deploy` |
 |---|---|---|
-| How services run | Native processes — the compiled binary (OCaml) or `node` on the built entry (TypeScript) | Docker containers in k3d |
+| How services run | Native processes — the compiled binary (OCaml/Rust) or `node` on the built entry (TypeScript) | Docker containers in k3d |
 | On code change | Rebuild + re-run (~seconds) | `docker build` + redeploy (~minutes) |
 | Uses k3d infra | Yes (port-forwards started by `sol local deploy`) | Yes |
 | Good for | Fast edit-compile-run loop | Final smoke test before CI |

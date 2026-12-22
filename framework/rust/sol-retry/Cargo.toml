@@ -1,0 +1,15 @@
+[package]
+name = "sol-retry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sol's bounded, jittered operation-level retry policy for Rust."
+
+[dependencies]
+rand = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

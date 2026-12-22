@@ -61,6 +61,7 @@ type event_decl =
 type binding_language =
   | Ocaml
   | Typescript
+  | Rust
 
 val binding_language_of_string : string -> (binding_language, string) result
 val binding_language_to_string : binding_language -> string

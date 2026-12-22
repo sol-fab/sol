@@ -195,23 +195,27 @@ for how the round-trip is tested without a broker.
 
 ## Choosing a language
 
-OCaml and TypeScript are both first-class application languages (`DEC-022`): a unit's language
-is declared in `sol.yml` (`language: ocaml`, `language: typescript`) and everything
+OCaml, TypeScript and Rust are first-class application languages (`DEC-022`): a unit's language
+is declared in `sol.yml` (`language: ocaml`, `language: typescript`, `language: rust`) and everything
 language-neutral — the workspace declaration, the runtime contract, the deployment path, the
-observability vocabulary — is identical either way. Parity means **capability and behavioural
-parity, not implementation parity**: the contract holds in both languages, while TypeScript
-keeps the Node ecosystem underneath and the OCaml path keeps `kafka-eio`/`pg-eio`.
+observability vocabulary — is identical in every language. Parity means **capability and
+behavioural parity, not implementation parity**: the contract holds in all three, while
+TypeScript keeps the Node ecosystem underneath, the OCaml path keeps
+`kafka-eio`/`pg-eio`, and Rust uses its own curated crates.
 
-Pick for the team you have. Scaffolding supports both languages; production-profile qualification remains limited:
+Pick for the team you have. Scaffolding supports all three languages; production-profile qualification remains limited:
 
-- **Scaffolding.** `sol new svc` and `sol new worker` support
-  `--language typescript`; OCaml remains the default. `sol new fn` supports OCaml
-  only. Both language shapes use the same workspace declaration and `sol check`.
+- **Scaffolding.** `sol new svc`, `sol new worker` and `sol new fn` support
+  `--language rust`; OCaml remains the default. `sol new svc` and `sol new worker`
+  support `--language typescript`; TypeScript `-fn` is still pending. Every
+  language shape uses the same workspace declaration and `sol check`.
 - **The production profile.** The production profile's preflight still refuses a TypeScript
-  workload, because DEC-026 §2's triggers are not all met; the state and the remaining trigger
-  are recorded in **FEAT-102** and in
+  or Rust workload, because its qualification evidence is not yet present; the state and the
+  remaining triggers are recorded in **FEAT-102**, the
+  [Rust capability inventory](../../internal/specs/rust-capability-inventory.md), and
   [compatibility.md](../deployment/compatibility.md). The local path and the TypeScript golden
-  path (`FEAT-082`) work.
+  path (`FEAT-082`) work. Rust has no local golden path yet; its runtime gaps (worker
+  readiness, contract registration, jobs/outbox) are recorded there.
 
 Read the TypeScript demos as the worked examples: `order_svc` is the `-svc` shape and
 `fulfillment_worker` is the `-worker` shape, in the same workspace as the OCaml ones.

@@ -70,6 +70,39 @@
       "gcp": "none",
       "evidence": {},
       "gap": "No runtime package, scaffold, or CronJob entrypoint; `sol new fn --language typescript` refuses."
+    },
+    {
+      "id": "rust-svc",
+      "label": "Rust `-svc`",
+      "local": "partial",
+      "aws": "none",
+      "gcp": "none",
+      "evidence": {
+        "local": "cli/test/rust_framework.sh"
+      },
+      "gap": "Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; no local-cluster golden path, no Sol-owned contract reconciliation (W2), and no cloud evidence."
+    },
+    {
+      "id": "rust-worker",
+      "label": "Rust `-worker`",
+      "local": "partial",
+      "aws": "none",
+      "gcp": "none",
+      "evidence": {
+        "local": "cli/test/rust_framework.sh"
+      },
+      "gap": "Framework crate and scaffold compile; no Sol-owned contract reconciliation (W2), and no local-cluster or cloud evidence."
+    },
+    {
+      "id": "rust-fn",
+      "label": "Rust `-fn`",
+      "local": "partial",
+      "aws": "none",
+      "gcp": "none",
+      "evidence": {
+        "local": "cli/test/rust_framework.sh"
+      },
+      "gap": "Framework crate and scaffold compile and the exit/signal path is unit-tested; no local-cluster CronJob or cloud evidence."
     }
   ],
   "lifecycle": [

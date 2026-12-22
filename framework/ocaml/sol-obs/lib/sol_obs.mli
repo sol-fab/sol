@@ -10,6 +10,8 @@ type span = Obs_eio.span
 
 val taxonomy : (string * string) list
 val taxonomy_labels : string list
+val identity : unit -> (string * string) list
+val service_name : default:string -> unit -> string
 
 val of_env
   :  sw:Eio.Switch.t

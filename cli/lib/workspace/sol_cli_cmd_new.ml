@@ -167,6 +167,7 @@ let component_vars kind ~ws ~domain ~name =
 let template_kind suffix = function
   | Sol_cli_compat.Ocaml -> suffix
   | Sol_cli_compat.Typescript -> suffix ^ "-ts"
+  | Sol_cli_compat.Rust -> suffix ^ "-rs"
 ;;
 
 let new_component kind ?(language = Sol_cli_compat.Ocaml) ~label arg =
@@ -183,6 +184,13 @@ let new_component kind ?(language = Sol_cli_compat.Ocaml) ~label arg =
   let* declaration = Sol_cli_sol_yml.plan ~root ~name:unit_name ~dir ~language in
   Sol_cli_report.app "\nScaffolding %s %s/%s_%s (%s) ...\n" label domain name suffix lang;
   let vars = component_vars kind ~ws ~domain ~name in
+  let* vars =
+    match language with
+    | Sol_cli_compat.Rust ->
+      let* revision = framework_revision () in
+      Ok (vars @ [ "revision", revision ])
+    | Sol_cli_compat.Ocaml | Sol_cli_compat.Typescript -> Ok vars
+  in
   let* _ =
     copy
       ~kind:(template_kind suffix language)
@@ -209,7 +217,9 @@ let new_svc ?language arg =
    | Sol_cli_compat.Typescript ->
      Sol_cli_report.app
        "\nDone.  Install and build:\n  cd %s && npm install && npm run build"
-       dir);
+       dir
+   | Sol_cli_compat.Rust ->
+     Sol_cli_report.app "\nDone.  Build: cargo build --manifest-path %s/Cargo.toml" dir);
   Ok ()
 ;;
 
@@ -223,7 +233,14 @@ let new_worker ?language arg =
    | Sol_cli_compat.Typescript ->
      Sol_cli_report.app
        "\nDone.  Install and build:\n  cd %s && npm install && npm run build"
-       dir);
+       dir
+   | Sol_cli_compat.Rust ->
+     Sol_cli_report.app
+       "\nDone.  Replace the stub event contract with a real event, then:";
+     Sol_cli_report.app "  cargo build --manifest-path %s/Cargo.toml" dir;
+     Sol_cli_report.app
+       "  Note: Sol-owned contract reconciliation is not in place yet; the workspace's \
+        contract step must register the event's schema before the worker starts.");
   Ok ()
 ;;
 
@@ -235,8 +252,17 @@ let new_fn ?language arg =
        contract. Use --language ocaml, or track the -fn capability in \
        internal/specs/framework-conventions.md."
   | Sol_cli_compat.Ocaml ->
-    let* dir = new_component Function ~label:"fn" arg in
+    let* dir = new_component Function ?language ~label:"fn" arg in
     Sol_cli_report.app "\nDone.  Build: dune build %s/bin/main.exe" dir;
+    Ok ()
+  | Sol_cli_compat.Rust ->
+    let* dir = new_component Function ?language ~label:"fn" arg in
+    Sol_cli_report.app
+      "\n\
+       Done.  Set the real schedule in %s/sol.toml, then: cargo build --manifest-path \
+       %s/Cargo.toml"
+      dir
+      dir;
     Ok ()
 ;;
 
@@ -323,7 +349,7 @@ let language_arg =
     & info
         [ "language" ]
         ~docv:"LANGUAGE"
-        ~doc:"Implementation language for the unit: ocaml (default) or typescript")
+        ~doc:"Implementation language for the unit: ocaml (default), typescript or rust")
 ;;
 
 let name_arg docv doc =

@@ -45,8 +45,8 @@ let check_workload ~manifest (workload : Sol_cli_workspace_model.workload) =
        Severity.Warning
        manifest
        (Printf.sprintf
-          "%s declares no language; add `language: ocaml` (or typescript) under \
-           services.%s in sol.yml"
+          "%s declares no language; add `language: ocaml`, `language: typescript` or \
+           `language: rust` under services.%s in sol.yml"
           svc.Sol_cli_manifest.name
           svc.Sol_cli_manifest.name));
   let dockerfile = Filename.concat svc.Sol_cli_manifest.dir "Dockerfile" in

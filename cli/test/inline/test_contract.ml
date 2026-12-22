@@ -69,6 +69,34 @@ let test_render_typescript_binding () =
        rendered)
 ;;
 
+let test_render_rust_binding () =
+  let rendered = Sol_cli_contract_gen.render ~language:Rust [ sample_event ] in
+  Windtrap.equal
+    Windtrap.bool
+    ~msg:"the declared event becomes a module of contract constants"
+    true
+    (Sol_cli_string.contains ~needle:"pub mod Charged" rendered);
+  Windtrap.equal
+    Windtrap.bool
+    ~msg:"topic"
+    true
+    (Sol_cli_string.contains
+       ~needle:"pub const TOPIC: &str = \"payments.charges\""
+       rendered);
+  Windtrap.equal
+    Windtrap.bool
+    ~msg:"partitions"
+    true
+    (Sol_cli_string.contains ~needle:"pub const PARTITIONS: i32 = 6" rendered);
+  Windtrap.equal
+    Windtrap.bool
+    ~msg:"key field"
+    true
+    (Sol_cli_string.contains
+       ~needle:"pub const KEY_FIELD: Option<&str> = Some(\"id\")"
+       rendered)
+;;
+
 let test_generated_path () =
   Windtrap.equal
     Windtrap.string
@@ -84,7 +112,12 @@ let test_generated_path () =
     Windtrap.string
     ~msg:"typescript lands in the scope's contract package, not beside the declaration"
     "app/demo_ts/contract/src/demo_ts_contract.ts"
-    (Sol_cli_contract_gen.generated_path ~dir:"events/demo_ts" ~language:Typescript)
+    (Sol_cli_contract_gen.generated_path ~dir:"events/demo_ts" ~language:Typescript);
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"rust lands in the scope's contract package, as a Rust module"
+    "app/demo_ts/contract/src/demo_ts_contract.rs"
+    (Sol_cli_contract_gen.generated_path ~dir:"events/demo_ts" ~language:Rust)
 ;;
 
 let write_file path content =
@@ -195,6 +228,10 @@ let%test "contract: an OCaml binding renders its declared fields" =
 
 let%test "contract: a TypeScript binding renders its declared fields" =
   test_render_typescript_binding ()
+;;
+
+let%test "contract: a Rust binding renders its declared fields" =
+  test_render_rust_binding ()
 ;;
 
 let%test "contract: the generated destination is predictable per language" =
