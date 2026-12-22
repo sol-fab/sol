@@ -32,6 +32,11 @@ that current code fails is a conformance failure; changing the fixture to match
 the code is a contract change and requires the same review as changing a
 documented convention.
 
+The first recorded diagnostic baseline is
+[`internal/conformance/baselines/2026-12-22-w1/`](../../conformance/baselines/2026-12-22-w1/README.md).
+It is historical evidence at its recorded revision, not part of the normative
+contract.
+
 ## Authoritative result artifact
 
 The authoritative source of conformance results is the **machine-readable

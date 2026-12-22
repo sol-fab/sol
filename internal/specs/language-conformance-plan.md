@@ -78,16 +78,22 @@ recomputes it against a supplied fixture set. The evidence contract
 distinguishes integrity/fixture correspondence from producer authenticity;
 canonicalization v1 is explicitly identified in the result, fixture numbers are
 signed 64-bit integers, and duplicate keys/surrogate code points are rejected.
-The
-adapters report `not_implemented` explicitly where coverage is deferred
+The adapters report `not_implemented` explicitly where coverage is deferred
 (notably the shared registration-policy fixture and the full multi-primitive
 metric-vocabulary fixture).
 
-**Still open in W1:** recording the diagnostic baseline as its own artifact;
-broker/cluster-layer adapters; TypeScript `-fn`;
+The diagnostic baseline is recorded at
+[`internal/conformance/baselines/2026-12-22-w1/`](../../internal/conformance/baselines/2026-12-22-w1/README.md).
+It was generated from the clean W1 revision
+`c376949dc9b369faf5e898dd842dcceaf550aaa4`; the core fixture set is archived
+alongside the result documents so historical results stay independently
+verifiable.
+
+**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`;
 `contract.subject_and_registration`; a complete metric-vocabulary probe; and
-the TypeScript traceparent-injection path. The first core run also surfaced a
-real conformance failure in the published TypeScript package:
+the TypeScript traceparent-injection path. Rust's `contract.projection.v1`
+remains deferred to the Sol-owned reconciliation path (W2). The first core run
+also surfaced a real conformance failure in the published TypeScript package:
 `trace.traceparent` is accepted for an all-zero trace id, where the normative
 W3C fixture requires rejection. The failure is reported by the adapter and is
 not weakened in the fixture.

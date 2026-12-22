@@ -34,6 +34,12 @@ set and checks the result's fixture scope, capability/layer metadata, summary
 and declared canonicalization version. The result schema is the shape; the
 verifier is the provenance check.
 
+Recorded baselines live under [`baselines/`](baselines/). The first one is the
+[`2026-12-22-w1`](baselines/2026-12-22-w1/README.md) diagnostic baseline,
+captured from the clean W1 revision with the fixture set archived beside the
+results. Baselines are historical evidence: do not edit them to reflect later
+behavior; capture a new directory instead.
+
 The harness does not interpret a fixture's `data`. It passes these environment
 variables to the adapter:
 
