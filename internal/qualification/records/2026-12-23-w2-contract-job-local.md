@@ -28,7 +28,7 @@ observation.
 | Redpanda image | `docker.redpanda.com/redpandadata/redpanda@sha256:9e83cfa99278f30d0133271c26bf670cd69c94ffa6ba0b42830dd0c3bd9dcfd9` |
 | Sol runner image | `sol-contract-runner:w2-qual`, built from the same Sol binary and imported into k3d |
 | Started / finished (UTC) | `2026-12-23T15:29:03Z` / `2026-12-23T15:30:12Z` |
-| Raw evidence | `/home/lbendtly/Code/tmp/w2-contract-qual-final-clean/` (outside the repository) |
+| Raw evidence | a machine-local directory outside the repository (not committed) |
 | Committed evidence | this directory |
 
 The ambient kubeconfig context remained untouched. The harness used a temporary
