@@ -500,3 +500,12 @@ let%test "contract cleanup: a failed Job remains available for inspection" =
       false
       (Sol_cli_string.contains ~needle:"delete" (calls ())))
 ;;
+
+let%test "job names: rapid submissions generate distinct run ids" =
+  let ids = List.init 100 (fun _ -> Sol_cli_migration_job.fresh_run_id ()) in
+  Windtrap.equal
+    Windtrap.int
+    ~msg:"one hundred rapid submissions have one hundred distinct names"
+    100
+    (List.length (List.sort_uniq String.compare ids))
+;;

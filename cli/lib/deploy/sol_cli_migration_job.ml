@@ -214,8 +214,18 @@ let submit_owned ~ctx job apply =
   cleanup_result result !cleaned
 ;;
 
+(* A timestamp alone collides for submissions started in the same millisecond,
+   including simultaneous deployments in one namespace. *)
+let fresh_run_id () =
+  Printf.sprintf
+    "%.0f-%d-%d"
+    (Unix.gettimeofday () *. 1000000.)
+    (Unix.getpid ())
+    (Random.bits ())
+;;
+
 let submit_contract ~ctx ~namespace ~name_prefix ~label ~files build_doc =
-  let run_id = Printf.sprintf "%.0f" (Unix.gettimeofday () *. 1000.) in
+  let run_id = fresh_run_id () in
   let configmap_name = Printf.sprintf "%s-files-%s" name_prefix run_id in
   let job =
     { namespace
@@ -246,7 +256,7 @@ let submit
       ?execution_target
       ()
   =
-  let run_id = Printf.sprintf "%.0f" (Unix.gettimeofday () *. 1000.) in
+  let run_id = fresh_run_id () in
   let configmap_name = Printf.sprintf "%s-files-%s" name_prefix run_id in
   let job =
     { namespace

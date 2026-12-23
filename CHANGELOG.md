@@ -27,6 +27,10 @@ not a full commit log — see `git log` for that.
   runtime; the migration-runner and installed-release smoke images include it.
   `sol plan` remains read-only. This replaces the workspace-supplied FEAT-119
   entry point.
+- **Fix (W2 qualification):** in-cluster migration and contract Job names now
+  carry a per-process/random suffix. Two simultaneous contract reconciliations
+  previously could choose the same millisecond-only name and fail one another;
+  the qualification now runs both concurrently and keeps one schema version.
 - **Breaking (FEAT-119):** `@sol-fab/kafka` no longer registers at runtime.
   `connectTopic` provisions the topic and resolves the registered schema
   read-only (failing when the declared contract is not registered);
