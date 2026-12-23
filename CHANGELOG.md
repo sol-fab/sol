@@ -38,6 +38,13 @@ not a full commit log — see `git log` for that.
   TypeScript adapter, demo and templates now pin the 0.5 line. The original
   W1 diagnostic baseline remains historical, and the targeted trace reruns
   are separate evidence.
+- **Conformance (W1):** `contract.subject_and_registration` is now owned by Sol
+  rather than by each language adapter. Language results report it as
+  `not_applicable`, and a Sol-level adapter records the evidence by exercising
+  projection, subject naming, FULL-before-register ordering, fatal failures
+  and the read-only `Kafka_service.Schema.resolve` path. The harness and
+  verifier enforce fixture ownership; the four-adapter core baseline is
+  recorded separately.
 - **Breaking (FEAT-119):** `@sol-fab/kafka` no longer registers at runtime.
   `connectTopic` provisions the topic and resolves the registered schema
   read-only (failing when the declared contract is not registered);

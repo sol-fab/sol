@@ -89,11 +89,10 @@ It was generated from the clean W1 revision
 alongside the result documents so historical results stay independently
 verifiable.
 
-**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`;
-`contract.subject_and_registration`; and a complete metric-vocabulary probe.
-The Rust adapter still reports `contract.projection.v1` as not implemented; the
-language-neutral projection is now Sol-owned and covered by the Sol
-contract-projection test (W2).
+**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`; and a
+complete metric-vocabulary probe. The Rust adapter still reports
+`contract.projection.v1` as not implemented; the language-neutral projection
+is now Sol-owned and covered by the Sol contract-projection test (W2).
 
 The first core run surfaced a real conformance failure in the published
 TypeScript package: `trace.traceparent` accepted an all-zero trace id, where
@@ -109,6 +108,16 @@ the consume path uses the fixed parser. Sol's adapter, demo and TypeScript
 templates now pin the 0.5 line, and the drift guardrail enforces a 0.5.0
 observability floor. The post-adoption TypeScript rerun is recorded at
 [`internal/conformance/baselines/2026-12-23-w1-typescript-trace-kafka/`](../../internal/conformance/baselines/2026-12-23-w1-typescript-trace-kafka/README.md).
+
+W1 now models fixture ownership explicitly. `contract.subject_and_registration`
+declares `owner: sol`; the language adapters report it as `not_applicable`
+rather than `not_implemented`, and the Sol adapter (`runtime.language: "sol"`)
+owns the result. The Sol adapter exercises production `sol contract project` /
+`apply` plus the read-only `Kafka_service.Schema.resolve` path; the harness and
+verifier reject a language adapter claiming a Sol-owned pass. The current
+four-adapter core baseline is at
+[`internal/conformance/baselines/2026-12-23-w1-platform-registration/`](../../internal/conformance/baselines/2026-12-23-w1-platform-registration/README.md).
+The earlier baselines remain historical.
 
 Exit criteria:
 

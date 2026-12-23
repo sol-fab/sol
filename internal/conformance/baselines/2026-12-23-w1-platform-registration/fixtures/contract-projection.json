@@ -1,0 +1,72 @@
+{
+  "suite": "sol-conformance",
+  "version": 1,
+  "capability": "contract-projection",
+  "normative_sources": [
+    "internal/specs/framework-conventions.md",
+    "framework/ocaml/kafka-eio-service/kafka-eio-service.md",
+    "docs/reference/runtime.md"
+  ],
+  "fixtures": [
+    {
+      "id": "contract.projection.v1",
+      "summary": "The language-neutral projection is version 1 with one event object per declared event.",
+      "layer": "core",
+      "data": {
+        "given": {
+          "events": [
+            {
+              "module": "Charged",
+              "topic": "payments.charges",
+              "partitions": 3,
+              "key": "id",
+              "schema": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}"
+            }
+          ]
+        },
+        "expect": {
+          "projection": {
+            "version": 1,
+            "events": [
+              {
+                "module": "Charged",
+                "topic": "payments.charges",
+                "partitions": 3,
+                "schema": "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}"
+              }
+            ]
+          },
+          "contract_facts": {
+            "key": "id",
+            "note": "The key is a declared contract fact used for partitioning; the v1 projection object carries module, topic, partitions and schema."
+          }
+        }
+      }
+    },
+    {
+      "id": "contract.subject_and_registration",
+      "summary": "The subject is <topic>-value; registration sets FULL before registering, and runtime never writes.",
+      "layer": "core",
+      "owner": "sol",
+      "data": {
+        "given": {
+          "topic": "payments.charges"
+        },
+        "expect": {
+          "subject": "payments.charges-value",
+          "registration": {
+            "order": [
+              "set subject compatibility to FULL",
+              "register the declared schema"
+            ],
+            "failure": "any failure is fatal to the contract step"
+          },
+          "runtime": [
+            "reads the registered schema id; never registers or changes compatibility",
+            "an unregistered contract fails at startup"
+          ]
+        }
+      }
+    }
+  ]
+}
