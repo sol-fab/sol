@@ -5,6 +5,10 @@
 # production Job manifest, ConfigMap projection delivery, schema-registry
 # registration, compatibility rejection, idempotency, failure/retry, and two
 # concurrent reconciliation processes.
+#
+# Redpanda's Seastar runtime needs fs.aio-max-nr >= 66559. That is a Docker
+# Desktop/WSL host prerequisite, not a Sol runtime dependency; preflight checks
+# it and diagnoses or raises the host limit explicitly.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -55,10 +59,10 @@ ensure_aio_limit() {
       'cat /proc/sys/fs/aio-max-nr' 2>/dev/null || true
   )"
   if [ -z "$current" ] || ! [[ "$current" =~ ^[0-9]+$ ]]; then
-    fail "could not read the Docker VM's fs.aio-max-nr; Redpanda requires at least 66559"
+    fail "could not read the Docker Desktop/WSL VM's fs.aio-max-nr; Redpanda requires at least 66559. This is a local Redpanda host prerequisite, not a Sol runtime dependency."
   fi
   if [ "$current" -lt 66559 ]; then
-    say "raising Docker VM fs.aio-max-nr from $current to 1048576 (Redpanda minimum is 66559)"
+    say "raising Docker Desktop/WSL fs.aio-max-nr from $current to 1048576 (local Redpanda host prerequisite, not a Sol runtime dependency)"
     if command -v wsl.exe >/dev/null 2>&1; then
       wsl.exe -d docker-desktop -- sysctl -w fs.aio-max-nr=1048576 \
         >>"$LOG_DIR/aio-limit.log" 2>&1 || true
@@ -72,7 +76,7 @@ ensure_aio_limit() {
     )"
   fi
   if [ -z "$current" ] || ! [[ "$current" =~ ^[0-9]+$ ]] || [ "$current" -lt 66559 ]; then
-    fail "Docker VM fs.aio-max-nr is still $current; Redpanda cannot start"
+    fail "Docker Desktop/WSL host prerequisite remains unmet: fs.aio-max-nr is $current, Redpanda requires at least 66559. This is not a Sol failure; raise it (for example with 'wsl.exe -d docker-desktop -- sysctl -w fs.aio-max-nr=1048576' on WSL or the equivalent on the Docker host) and rerun."
   fi
   say "Docker VM fs.aio-max-nr is $current"
 }

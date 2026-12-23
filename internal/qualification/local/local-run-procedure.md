@@ -41,6 +41,13 @@ observe a provider, so no provider claim may be promoted from it.
    build for development. The harness fails closed naming whichever is missing.
 5. **A workspace.** `examples/pluto` is the reference workspace. `sol local deploy`
    reads its declared resources (`sol.yml`), so run it from the workspace root.
+6. **Redpanda's host AIO prerequisite.** Local Redpanda requires the Docker
+   host's `fs.aio-max-nr` to be at least 66559; Docker Desktop/WSL2 can start the
+   VM below that. This is a host prerequisite for running Redpanda locally, not
+   a Sol runtime dependency. A run blocked only by it is an environment
+   prerequisite failure, not a Sol qualification failure. The focused contract
+   Job harness reports this separately and can raise the host VM limit; do not
+   promote the requirement into Sol's runtime contract.
 
 ## 3. Phases and commands
 

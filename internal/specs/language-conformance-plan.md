@@ -147,6 +147,9 @@ It verifies projection delivery, registry compatibility and registration,
 repeated reconciliation, a rejected incompatible projection with retained Job
 evidence, retry, and concurrent reconciliation. It is local behavioral evidence
 on plaintext Redpanda, not production qualification.
+That qualification closes the local plaintext k3d Job path only; TLS/SASL and
+private CA delivery, cloud targets, and full `sol deploy` target orchestration
+remain open.
 
 Exit criteria:
 
