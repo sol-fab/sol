@@ -6,7 +6,7 @@
   "description": "Sol conformance adapter for the published TypeScript packages.",
   "dependencies": {
     "@prometheus-io/client": "0.16.1",
-    "@sol-fab/kafka": "0.5.2",
+    "@sol-fab/kafka": "0.5.3",
     "@sol-fab/obs": "0.5.0",
     "@sol-fab/svc": "0.3.0"
   }

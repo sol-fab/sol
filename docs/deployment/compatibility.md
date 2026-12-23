@@ -93,7 +93,7 @@ does not need `$SOL_HOME` or a Sol source checkout to build.
 | Alloy chart | 1.12.1 | `platform/shared/components.json` (`versions`) |
 | Tempo chart | 2.3.0 | `platform/shared/components.json` (`versions`) |
 | Prometheus chart | 25.20.1 | `platform/shared/components.json` (`versions`) |
-| TypeScript framework | `@sol-fab/svc` 0.3.0, `@sol-fab/worker` 0.1.0, `@sol-fab/kafka` 0.5.2, `@sol-fab/obs` 0.4.0, `@sol-fab/jobs` 0.1.2, `@sol-fab/outbox` 0.1.0, `@sol-fab/retry` 0.1.0 | the workspace manifests; the example demo still pins `@sol-fab/svc` 0.2.0 (a tracked gap) |
+| TypeScript framework | `@sol-fab/svc` 0.3.0, `@sol-fab/worker` 0.1.0, `@sol-fab/kafka` 0.5.3, `@sol-fab/obs` 0.5.0, `@sol-fab/jobs` 0.1.2, `@sol-fab/outbox` 0.1.0, `@sol-fab/retry` 0.1.0 | the workspace manifests; the example demo still pins `@sol-fab/svc` 0.2.0 (a tracked gap) |
 | Rust framework | `sol-obs`, `sol-retry`, `sol-kafka`, `sol-svc`, `sol-worker`, `sol-fn` at the Sol revision (pre-alpha; not yet published to crates.io) | the workspace unit's `Cargo.toml`, by immutable git revision |
 | Rust | `>= 1.88`; generated Dockerfiles pin the toolchain at 1.90.0 | the generated `Dockerfile`; ADR 0010 |
 | TypeScript `-fn` | not published yet; the contract requires the same run-once CronJob contract as OCaml | tracked in the README support table |

@@ -31,6 +31,13 @@ not a full commit log — see `git log` for that.
   carry a per-process/random suffix. Two simultaneous contract reconciliations
   previously could choose the same millisecond-only name and fail one another;
   the qualification now runs both concurrently and keeps one schema version.
+- **Fix (W1/TypeScript):** `@sol-fab/obs@0.5.0` parses W3C `traceparent`
+  strictly (rejecting malformed fields, reserved-invalid versions, invalid
+  flags and all-zero ids) and exposes `injectTraceparent`. `@sol-fab/kafka@0.5.3`
+  adopts it with consume-path and resolved-dependency-tree regressions; the
+  TypeScript adapter, demo and templates now pin the 0.5 line. The original
+  W1 diagnostic baseline remains historical, and the targeted trace reruns
+  are separate evidence.
 - **Breaking (FEAT-119):** `@sol-fab/kafka` no longer registers at runtime.
   `connectTopic` provisions the topic and resolves the registered schema
   read-only (failing when the declared contract is not registered);

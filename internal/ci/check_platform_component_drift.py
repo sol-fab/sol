@@ -53,7 +53,7 @@ DEMO_TS_PACKAGES = [
     f"{DEMO_TS}/order_svc/package.json",
     f"{DEMO_TS}/fulfillment_worker/package.json",
 ]
-OBS_TS_IDENTITY_FLOOR = (0, 4, 0)
+OBS_TS_OBSERVABILITY_FLOOR = (0, 5, 0)
 OBS_TS_DEP = re.compile(r'"@sol-fab/obs":\s*"\^(\d+)\.(\d+)\.(\d+)"')
 TS_TEMPLATE_PACKAGES = [
     "platform/shared/templates/svc-ts/package.json",
@@ -150,16 +150,16 @@ def typescript_identity_problems(root):
     for rel in DEMO_TS_PACKAGES + TS_TEMPLATE_PACKAGES:
         path = root / rel
         if not path.is_file():
-            problems.append(f"{rel} is missing, so the TypeScript identity floor cannot be checked")
+            problems.append(f"{rel} is missing, so the TypeScript observability floor cannot be checked")
             continue
         match = OBS_TS_DEP.search(path.read_text(encoding="utf-8"))
         if match is None:
             problems.append(f'{rel} must depend on "@sol-fab/obs" to read the injected identity (OBS-051)')
-        elif tuple(int(part) for part in match.groups()) < OBS_TS_IDENTITY_FLOOR:
-            floor = ".".join(str(part) for part in OBS_TS_IDENTITY_FLOOR)
+        elif tuple(int(part) for part in match.groups()) < OBS_TS_OBSERVABILITY_FLOOR:
+            floor = ".".join(str(part) for part in OBS_TS_OBSERVABILITY_FLOOR)
             problems.append(
-                f"{rel} pins @sol-fab/obs {match.group(0)}, which predates Sol workload-identity support "
-                f"({floor}); the app's own service name would win (OBS-051)"
+                f"{rel} pins @sol-fab/obs {match.group(0)}, which predates the current observability contract "
+                f"({floor}: strict traceparent parsing and workload identity)"
             )
     return problems
 
@@ -193,11 +193,11 @@ def typescript_lockfile_problems(root):
     if match is None:
         problems.append(f"{DEMO_TS_LOCKFILE} resolves @sol-fab/obs {versions[0]!r}, which is not a version")
         return problems
-    if tuple(int(part) for part in match.groups()) < OBS_TS_IDENTITY_FLOOR:
-        floor = ".".join(str(part) for part in OBS_TS_IDENTITY_FLOOR)
+    if tuple(int(part) for part in match.groups()) < OBS_TS_OBSERVABILITY_FLOOR:
+        floor = ".".join(str(part) for part in OBS_TS_OBSERVABILITY_FLOOR)
         problems.append(
-            f"{DEMO_TS_LOCKFILE} resolves @sol-fab/obs {versions[0]}, which predates Sol workload-identity "
-            f"support ({floor}) (OBS-051)"
+            f"{DEMO_TS_LOCKFILE} resolves @sol-fab/obs {versions[0]}, which predates the current "
+            f"observability contract ({floor}: strict traceparent parsing and workload identity)"
         )
     return problems
 
@@ -308,7 +308,7 @@ def main():
     print("guardrail: the cloud and local Alloy taxonomy declarations match the framework identity labels.")
     print("guardrail: framework and manifest identity declarations agree, and deployment rendering uses the shared identity helper.")
     print("guardrail: TypeScript demo sources reference the identity helpers and avoid hardcoding service.name.")
-    print("guardrail: the demo and the TypeScript templates pin @sol-fab/obs at or above the identity floor, and the demo lockfile resolves exactly one copy.")
+    print("guardrail: the demo and the TypeScript templates pin @sol-fab/obs at or above the observability floor, and the demo lockfile resolves exactly one copy.")
 
 
 main()
