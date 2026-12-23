@@ -90,14 +90,22 @@ alongside the result documents so historical results stay independently
 verifiable.
 
 **Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`;
-`contract.subject_and_registration`; a complete metric-vocabulary probe; and
-the TypeScript traceparent-injection path. The Rust adapter still reports
-`contract.projection.v1` as not implemented; the language-neutral projection is
-now Sol-owned and covered by the Sol contract-projection test (W2). The first
-core run also surfaced a real conformance failure in the published TypeScript package:
-`trace.traceparent` is accepted for an all-zero trace id, where the normative
-W3C fixture requires rejection. The failure is reported by the adapter and is
-not weakened in the fixture.
+`contract.subject_and_registration`; and a complete metric-vocabulary probe.
+The Rust adapter still reports `contract.projection.v1` as not implemented; the
+language-neutral projection is now Sol-owned and covered by the Sol
+contract-projection test (W2).
+
+The first core run surfaced a real conformance failure in the published
+TypeScript package: `trace.traceparent` accepted an all-zero trace id, where
+the normative W3C fixture requires rejection. That package defect is fixed in
+`@sol-fab/obs@0.5.0`, which also exposes `injectTraceparent`; the TypeScript
+adapter now exercises both. The targeted rerun is recorded at
+[`internal/conformance/baselines/2026-12-23-w1-typescript-trace/`](../../internal/conformance/baselines/2026-12-23-w1-typescript-trace/README.md),
+where `trace.traceparent` and `trace.injection_replaces_existing` pass. The
+[`2026-12-22-w1` diagnostic baseline](../../internal/conformance/baselines/2026-12-22-w1/README.md)
+remains historical and is not edited. `@sol-fab/kafka@0.5.2` still declares
+`^0.4.0`, so the TypeScript app/template pins still resolve the older package
+until a later `@sol-fab/kafka` release lifts that floor.
 
 Exit criteria:
 
