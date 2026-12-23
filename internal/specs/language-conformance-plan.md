@@ -141,6 +141,13 @@ Generated application images, workspace templates, examples and fixtures no
 longer build or install a contract binary. Package-level projection helpers may
 remain as library APIs, but they no longer define deployment.
 
+A focused k3d qualification of the in-cluster Job is recorded at
+[`internal/qualification/records/2026-12-23-w2-contract-job-local.md`](../qualification/records/2026-12-23-w2-contract-job-local.md).
+It verifies projection delivery, registry compatibility and registration,
+repeated reconciliation, a rejected incompatible projection with retained Job
+evidence, retry, and concurrent reconciliation. It is local behavioral evidence
+on plaintext Redpanda, not production qualification.
+
 Exit criteria:
 
 - A Rust-only workspace can deploy a worker without a language-specific

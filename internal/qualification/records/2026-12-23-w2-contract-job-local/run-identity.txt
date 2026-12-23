@@ -1,0 +1,11 @@
+started_utc	2026-12-23T15:29:03Z
+sol_revision	56996e62c8d1abf7c7e10ffe9dd528d2c12eaf85
+sol_version	v0.1.0-alpha.44-53-g56996e62
+cluster	sol-w2-contract
+namespace	contract-qual
+runner_image	sol-contract-runner:w2-qual
+redpanda_image	docker.redpanda.com/redpandadata/redpanda@sha256:9e83cfa99278f30d0133271c26bf670cd69c94ffa6ba0b42830dd0c3bd9dcfd9
+k3d	k3d version v5.6.0
+docker	29.5.3
+kubectl	Client Version: v1.29.0
+kernel	Linux 6.6.87.2-microsoft-standard-WSL2 x86_64

@@ -1,0 +1,3 @@
+contract_job_qual: the contract reconciliation Job did not finish within 300s; it is kept for inspection:
+  kubectl logs job/sol-contract-1798039140490 -n contract-qual
+No workload was rolled out.
