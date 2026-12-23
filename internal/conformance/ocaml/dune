@@ -1,0 +1,18 @@
+(executable
+ (name sol_conformance_ocaml)
+ (modules sol_conformance_ocaml)
+ (libraries
+  eio
+  eio_main
+  sol_obs
+  sol_svc
+  sol_fn
+  sol_worker
+  kafka_eio_service
+  kafka-eio
+  obs-eio
+  cohttp-eio
+  http
+  uri
+  yojson
+  unix))

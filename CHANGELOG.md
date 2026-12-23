@@ -40,32 +40,50 @@ not a full commit log — see `git log` for that.
   `platform/local/scripts/prepare-framework-deps.sh`; that changes the local
   switch, not the workspace pin.
 
-- **Breaking (FEAT-119):** the contract projection entry point is now a
-  language-neutral executable, `contract/run`, invoked by Sol as
-  `sh ./contract/run <--json|--check|--apply> --scope <scope>`. A workspace whose
-  events are OCaml supplies a one-line `contract/run` that runs the generated
-  `contract/contract.exe`; a TypeScript workspace supplies its own projection
-  program. `sol up`, `sol deploy` and `sol plan` drive both the same way, and the
-  in-destination reconciliation runs one Job per language in the deploy's scope
-  (every app image installs the program at `/usr/local/bin/contract`). A
-  workspace with no `contract/run` has no projection and is skipped. Because a
-  runtime only reads the registry, `sol local run` reconciles the scope's
-  contract before it starts a unit, the way `sol up` does before it applies.
+- **Breaking (W2):** contract reconciliation is Sol-owned. The declared events in
+  `events/<team>/sol.toml` are the authority; `sol contract project` derives the
+  language-neutral v1 projection and `sol contract check`/`apply` reconcile it.
+  `sol local run`, `sol local deploy` and in-destination `sol deploy` use the
+  Sol path. Generated application images no longer build a `contract/run` or
+  install `/usr/local/bin/contract`; an in-destination reconciliation Job runs
+  the Sol runner with the projection in a ConfigMap, once per target rather than
+  once per language. The release binary now also requires `librdkafka1` at
+  runtime; the migration-runner and installed-release smoke images include it.
+  `sol plan` remains read-only. This replaces the workspace-supplied FEAT-119
+  entry point.
+- **Fix (W2 qualification):** in-cluster migration and contract Job names now
+  carry a per-process/random suffix. Two simultaneous contract reconciliations
+  previously could choose the same millisecond-only name and fail one another;
+  the qualification now runs both concurrently and keeps one schema version.
+- **Fix (W1/TypeScript):** `@sol-fab/obs@0.5.0` parses W3C `traceparent`
+  strictly (rejecting malformed fields, reserved-invalid versions, invalid
+  flags and all-zero ids) and exposes `injectTraceparent`. `@sol-fab/kafka@0.5.3`
+  adopts it with consume-path and resolved-dependency-tree regressions; the
+  TypeScript adapter, demo and templates now pin the 0.5 line. The original
+  W1 diagnostic baseline remains historical, and the targeted trace reruns
+  are separate evidence.
+- **Conformance (W1):** `contract.subject_and_registration` is now owned by Sol
+  rather than by each language adapter. Language results report it as
+  `not_applicable`, and a Sol-level adapter records the evidence by exercising
+  projection, subject naming, FULL-before-register ordering, fatal failures
+  and the read-only `Kafka_service.Schema.resolve` path. The harness and
+  verifier enforce fixture ownership; the four-adapter core baseline is
+  recorded separately.
 - **Breaking (FEAT-119):** `@sol-fab/kafka` no longer registers at runtime.
   `connectTopic` provisions the topic and resolves the registered schema
   read-only (failing when the declared contract is not registered);
-  `registerContract` is the only write path, and `runContractCli` implements the
-  projection program's `--json`/`--check`/`--apply`. `registerTopic` is removed.
+  `registerContract` remains the package's only write path; `runContractCli`
+  remains available for callers that use it, but Sol no longer requires a
+  workspace projection program. `registerTopic` is removed.
 - **Behavior change (BUG-105):** runtime schema registration is removed. `Worker.Make`
   and producer units no longer write to the schema registry: `Kafka_service.register`
   provisions the topic and resolves the declared schema (read-only), failing when the
-  contract is not registered. Registration belongs to the deployment lifecycle — each
-  workspace generates `contract/contract.exe`; `sol up` runs its `--apply` locally and
-  `sol deploy` runs it inside the destination (a Job on the deployment's own image)
-  before any workload is applied, so a failure prevents rollout. `sol plan` stays
-  read-only and reports a private registry as not observed. `MESSAGE.schema` stays the
-  source of truth (nothing is duplicated into the manifest), and the projection format is
-  language-neutral.
+  contract is not registered. Registration belongs to the deployment lifecycle — Sol
+  derives the projection from the declared events and reconciles it before any workload
+  is applied, locally or in the destination, so a failure prevents rollout. `sol plan`
+  stays read-only and reports a private registry as not observed. `MESSAGE.schema` stays
+  the source of truth (nothing is duplicated into the manifest), and the projection format
+  is language-neutral.
 - **Breaking (FEAT-113):** Kafka message-level retry and application-level
   `Dead_letter` are removed (DEC-021's 2026-09-29 amendment). `Worker.Make_with_retry`,
   `Worker.RETRYABLE_WORKER`, `retry_policy`/`default_retry_policy`,

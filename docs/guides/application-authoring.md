@@ -228,22 +228,31 @@ for how the round-trip is tested without a broker.
 
 ## Choosing a language
 
-OCaml and TypeScript are both first-class application languages (`DEC-022`): a unit's language
-is declared in `sol.yml` (`language: ocaml`, `language: typescript`) and everything
+OCaml, TypeScript and Rust are first-class application languages (`DEC-022`): a unit's language
+is declared in `sol.yml` (`language: ocaml`, `language: typescript`, `language: rust`) and everything
 language-neutral — the workspace declaration, the runtime contract, the deployment path, the
-observability vocabulary — is identical either way. Parity means **capability and behavioural
-parity, not implementation parity**: the contract holds in both languages, while TypeScript
-keeps the Node ecosystem underneath and the OCaml path keeps `kafka-eio`/`pg-eio`.
+observability vocabulary — is identical in every language. Parity means **capability and
+behavioural parity, not implementation parity**: the contract holds in all three, while
+TypeScript keeps the Node ecosystem underneath, the OCaml path keeps
+`kafka-eio`/`pg-eio`, and Rust uses its own curated crates.
 
-Pick for the team you have. Scaffolding supports both languages and all three primitives:
+Pick for the team you have. Scaffolding supports all three languages and all
+three primitives; production-profile qualification remains limited:
 
 - **Scaffolding.** `sol new svc`, `sol new worker` and `sol new fn` support
-  `--language typescript`; OCaml remains the default. Both language shapes use
-  the same workspace declaration and `sol check`.
+  `--language typescript` and `--language rust`; OCaml remains the default.
+  Every language shape uses the same workspace declaration and `sol check`.
 - **The production profile.** ADR 0009 makes the profile cloud- and
   language-neutral, so TypeScript is accepted by the preflight; live
-  qualification evidence remains a separate, tracked gap. The local path and
-  the TypeScript golden path (`FEAT-082`) work.
+  qualification evidence remains a separate, tracked gap. Rust is a first-class
+  contract language but remains pre-qualification and is not yet accepted by
+  the production preflight; its state is recorded in the
+  [Rust capability inventory](../../internal/specs/rust-capability-inventory.md)
+  and
+  [compatibility.md](../deployment/compatibility.md). The local path and the
+  TypeScript golden path (`FEAT-082`) work. Rust has no local golden path yet;
+  its runtime gaps (worker readiness, contract registration, jobs/outbox) are
+  recorded there.
 
 Read the TypeScript demos as the worked examples: `order_svc` is the `-svc` shape and
 `fulfillment_worker` is the `-worker` shape, in the same workspace as the OCaml ones.

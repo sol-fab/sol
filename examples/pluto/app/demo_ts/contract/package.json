@@ -5,11 +5,10 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsc",
-    "contract": "npm run build && node dist/main.js"
+    "build": "tsc"
   },
   "dependencies": {
-    "@sol-fab/kafka": "^0.5.2"
+    "@sol-fab/kafka": "^0.5.3"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

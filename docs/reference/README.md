@@ -1,9 +1,10 @@
 # Reference: the application contract
 
 Sol's language-neutral application contract: what any application must do to be
-a valid Sol workload, independent of whether it is written in OCaml or
-TypeScript. The framework implementations live in [`framework/`](../../framework/);
-these pages are the product-level definition both of them target.
+a valid Sol workload, independent of whether it is written in OCaml,
+TypeScript or Rust. The framework implementations live in
+[`framework/`](../../framework/); these pages are the product-level definition
+all of them target.
 
 | Concept | Where the contract is defined |
 | --- | --- |

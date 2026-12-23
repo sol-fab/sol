@@ -1,0 +1,182 @@
+{
+  "schema": "sol-conformance-result/v1",
+  "suite": {
+    "name": "sol-conformance",
+    "version": 1,
+    "canonicalization": "sol-canonical-json/v1",
+    "fixtures_revision": "4d9dae4aeaced043a86e3f7015e1d292978aeb97",
+    "fixtures_sha256": "sha256:a997c98edf0c7ef403963d36d9fca4c2e7537d618605fb89ef15cd9f68c05246"
+  },
+  "run": {
+    "id": "w1-metrics-vocabulary-2026-12-23",
+    "layer": "core",
+    "generated_at": "2026-12-23T18:21:15Z",
+    "environment": {
+      "os": "Linux",
+      "os_release": "6.6.87.2-microsoft-standard-WSL2",
+      "machine": "x86_64",
+      "python": "3.12.3",
+      "ci": false,
+      "runner": "local"
+    }
+  },
+  "runtime": {
+    "language": "sol",
+    "implementation": "sol contract project/apply + Kafka_service.Schema.resolve + canonical metric vocabulary",
+    "version": "v0.1.0-alpha.44-62-g993021c2-dirty",
+    "revision": "4d9dae4aeaced043a86e3f7015e1d292978aeb97"
+  },
+  "adapter": {
+    "id": "sol-conformance",
+    "version": "1"
+  },
+  "results": [
+    {
+      "fixture_id": "contract.projection.v1",
+      "capability": "contract-projection",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "contract.subject_and_registration",
+      "capability": "contract-projection",
+      "layer": "core",
+      "status": "pass",
+      "detail": "projected one v1 event; subject came from <topic>-value; FULL preceded registration; compatibility and registration failures were fatal; runtime resolve read the registered id, rejected an unregistered subject, and issued no writes"
+    },
+    {
+      "fixture_id": "identity.projected_labels",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "identity.service_precedence",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "identity.env_absent",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "metrics.vocabulary",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "canonical vocabulary has 15 metrics across required capabilities svc/worker/fn and capability-specific jobs/outbox; required versus optional metrics, types, units, labels, label values and label precedence match Sol policy; no runtime emission is claimed"
+    },
+    {
+      "fixture_id": "metrics.definitions",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "metrics.emission.svc",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "metrics.emission.worker",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "metrics.emission.fn",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "metrics.route_label",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "trace.traceparent",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "trace.injection_replaces_existing",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "kafka.wire_format.round_trip",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "kafka.wire_format.invalid_frames",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "kafka.dlq.canonical_group",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "kafka.dlq.decode_failure_headers",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "svc.built_in_endpoints",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "svc.sigterm_readiness_and_shutdown",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    },
+    {
+      "fixture_id": "fn.exit_codes",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "owned by a language runtime"
+    }
+  ],
+  "summary": {
+    "error": 0,
+    "fail": 0,
+    "not_applicable": 18,
+    "not_implemented": 0,
+    "pass": 2
+  }
+}

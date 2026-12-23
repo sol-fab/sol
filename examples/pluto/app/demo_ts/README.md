@@ -40,14 +40,13 @@ validated runtime decoders (`decodeOrderPlaced`, `decodeOrderFulfilled`), so a
 producer and a consumer cannot accept different payloads under the same event
 name: `order_svc` imports `OrderPlaced`/`decodeOrderPlaced` to produce and relay
 it, `fulfillment_worker` imports `OrderFulfilled`/`OrderPlaced` and their
-decoders for its consumer and its outbox relay, and `main.ts` is the workspace's
-projection program. `sol local deploy
---scope=demo_ts` runs it (`npm run contract`) before any workload, so both topics
-and subjects are registered by the deployment lifecycle; both services only
-resolve the topic and schema id at startup and fail if a contract is not
-registered — the same BUG-105 split an OCaml `sol-svc`/`sol-worker` follows. Both
-images install `/usr/local/bin/contract` so `sol deploy` can reconcile the
-contract from inside the destination, where a private registry is reachable.
+decoders for its consumer and its outbox relay. Sol derives the language-neutral
+contract projection from `events/demo_ts/sol.toml` and registers both topics and
+subjects during deployment; both services only resolve the topic and schema id
+at startup and fail if a contract is not registered — the same BUG-105 split an
+OCaml `sol-svc`/`sol-worker` follows. Application images no longer build or
+install a contract runner; Sol reconciles the projection itself, including
+inside the destination where a private registry is reachable.
 
 `order_svc` accepts an order in one Postgres transaction (FEAT-132's OCaml
 `orders_svc` is its twin): `INSERT INTO orders_ts … ON CONFLICT (order_id) DO

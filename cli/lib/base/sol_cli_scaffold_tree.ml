@@ -6,7 +6,18 @@ type rule =
   | Patch_modules of string
 
 let kinds =
-  [ "workspace"; "svc"; "worker"; "fn"; "event"; "svc-ts"; "worker-ts"; "fn-ts" ]
+  [ "workspace"
+  ; "svc"
+  ; "worker"
+  ; "fn"
+  ; "event"
+  ; "svc-ts"
+  ; "worker-ts"
+  ; "fn-ts"
+  ; "svc-rs"
+  ; "worker-rs"
+  ; "fn-rs"
+  ]
 ;;
 
 let dir_of ~root ~kind = Filename.concat root kind

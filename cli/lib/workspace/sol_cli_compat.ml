@@ -1,18 +1,21 @@
 type language =
   | Ocaml
   | Typescript
+  | Rust
 
-let all = [ Ocaml; Typescript ]
+let all = [ Ocaml; Typescript; Rust ]
 
 let to_string = function
   | Ocaml -> "ocaml"
   | Typescript -> "typescript"
+  | Rust -> "rust"
 ;;
 
 let of_string s =
   match String.lowercase_ascii (String.trim s) with
   | "ocaml" -> Ok Ocaml
   | "typescript" -> Ok Typescript
+  | "rust" -> Ok Rust
   | other ->
     Error
       (Printf.sprintf

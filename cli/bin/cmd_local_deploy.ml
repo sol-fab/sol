@@ -551,8 +551,8 @@ let apply_plan ~secret_values ~run_log ~workspace ~sha ~repo_root ~pf_failed ~le
         Sol_cli_contract.report
           ~workspace:repo_root
           ~registry_url:url
-          ~scope:plan.Sol_cli_deployment_plan.requested_scope
-          ~mode:Sol_cli_contract.Apply)
+          ~mode:Sol_cli_contract.Apply
+          ())
     in
     plan.services
     |> List.fold_left

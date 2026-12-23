@@ -49,6 +49,11 @@ type level = Obs_eio.level =
   | Error
 type span = Obs_eio.span
 
+val taxonomy : (string * string) list
+val taxonomy_labels : string list
+val identity : unit -> (string * string) list
+val service_name : default:string -> unit -> string
+
 val of_env
   :  sw:Eio.Switch.t -> net:_ Eio.Net.t -> clock:_ Eio.Time.clock
   -> mono_clock:_ Eio.Time.Mono.t
@@ -88,6 +93,11 @@ exits some other way calls it itself. `?context` is applied once via
 `Obs_eio.with_context` and every key in it is also promoted to a Loki
 stream label — keep it low-cardinality (team/domain/env), not per-request
 data.
+
+`identity` returns the `SOL_*` labels currently present; `service_name
+~default` resolves `SOL_SERVICE` with that fallback. Both are pure environment
+reads, matching the TS `workloadIdentity` and Rust `WorkloadIdentity` helpers,
+and are used by the conformance adapters.
 
 ## Configuration
 

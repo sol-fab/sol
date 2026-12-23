@@ -1,8 +1,8 @@
 # Sol maintainer context
 
 Sol is a pre-alpha software factory for backend systems. The `sol` CLI and platform
-are language-neutral; OCaml and TypeScript applications target the same application
-and deployment contract.
+are language-neutral; OCaml, TypeScript and Rust applications target the same
+application and deployment contract.
 
 ## Repository map
 
@@ -102,6 +102,16 @@ cheap repository checks:
 ```sh
 bash internal/ci/run_fast_checks.sh
 ```
+
+The Rust framework crates under `framework/rust/` build and test with
+`cargo test --workspace` (Rust >= 1.88, `pkg-config`, `librdkafka-dev`).
+`cli/test/rust_framework.sh` also compiles the Rust scaffolds through the built
+`sol` binary.
+
+Core language conformance runs one adapter at a time, for example
+`python3 internal/conformance/run.py --adapter rust --layer core --out conformance-results/rust-core.json`.
+Each adapter needs its language toolchain; the result documents are the
+authoritative conformance evidence.
 
 Required GitHub CI is authoritative for merge. The suite map, required check,
 change-to-suite mapping and measured CI costs are in `internal/ci/README.md`; the
@@ -203,8 +213,14 @@ rule until a full declaration migration is justified.
   must be identical.
 - Generated artifacts are outputs. Change their typed/source owner rather than patching
   generated YAML or other projections as the primary implementation.
-- Preserve OCaml/TypeScript behavioral contract parity without requiring implementation
-  parity.
+- Preserve behavioral contract parity across application languages without requiring
+  implementation parity.
+- Adding a language increases implementations of language-specific behavior, not
+  implementations of platform policy. Contract reconciliation, transactional
+  state transitions, telemetry routing and workload-identity policy are owned
+  once by Sol, the database or the platform collector; language packages are
+  adapters. Behavioral claims are demonstrated by the language-neutral
+  conformance fixtures ([ADR 0013](docs/architecture/adr/0013-platform-policy-and-language-adapters.md)).
 - Security ambiguity, destructive live actions, and architectural decisions require
   explicit operator judgment. Ordinary implementation work should proceed autonomously.
 

@@ -1,0 +1,9 @@
+
+contract reconciliation Job evidence:
+container waiting: " -- "
+
+job logs:
+error: contract Charged: schema registry for topic contractqual-payments-charges: schema registry: HTTP 409: {"error_code":409,"message":"Schema being registered is incompatible with an earlier schema for subject \"contractqual-payments-charges-value\", details: [{errorType:\"TYPE_CHANGED\", description:\"A type at path '#/properties/amount_cents' is different between the new schema and the old schema\"}, {errorType:\"TYPE_CHANGED\", description:\"A type at path '#/properties/amount_cents' is different between the old schema and the new schema\"}, {oldSchemaVersion: 1}, {oldSchema: '{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"amount_cents\":{\"type\":\"integer\"},\"customer_id\":{\"type\":\"string\"},\"currency\":{\"type\":\"string\"},\"correlation_id\":{\"type\":\"string\"}},\"required\":[\"id\",\"amount_cents\",\"customer_id\",\"currency\",\"correlation_id\"]}'}, {compatibility: 'FULL'}]"}
+contract_job_qual: the contract reconciliation Job failed; it is kept for inspection:
+  kubectl logs job/sol-contract-1798039793353635-658-691769754 -n contract-qual
+No workload was rolled out.

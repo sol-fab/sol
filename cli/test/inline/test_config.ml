@@ -302,14 +302,24 @@ let test_service_language_parses () =
 
 let test_unknown_service_language_fails () =
   with_temp_dir (fun () ->
-    write "sol.yml" "services:\n  api:\n    language: rust\n";
+    write "sol.yml" "services:\n  api:\n    language: cobol\n";
     match Sol_cli_config.load_for_target ~target:"prod/aws/us-east-1" with
     | Ok _ -> Windtrap.fail "expected an unknown language to fail"
     | Error e ->
       check_bool
         "names the supported languages"
         true
-        (Sol_cli_string.contains ~needle:"supported: ocaml, typescript" e.message))
+        (Sol_cli_string.contains ~needle:"supported: ocaml, typescript, rust" e.message))
+;;
+
+let test_rust_service_language_parses () =
+  with_temp_dir (fun () ->
+    write "sol.yml" "services:\n  api:\n    language: rust\n";
+    match Sol_cli_config.load_for_target ~target:"prod/aws/us-east-1" with
+    | Error e -> Windtrap.fail (Sol_cli_config.error_to_string e)
+    | Ok cfg ->
+      let service = List.hd (Sol_cli_config.services cfg) in
+      check_bool "rust language parsed" true (service.language = Some Sol_cli_compat.Rust))
 ;;
 
 let test_duplicate_top_level_section_fails () =
@@ -2257,6 +2267,7 @@ let%test "sol.yml: a target cannot resolve to the local destination" =
 let%test "sol.yml: duplicate resource fails" = test_duplicate_resource_fails ()
 let%test "sol.yml: unknown key fails" = test_unknown_key_fails ()
 let%test "sol.yml: service language parses" = test_service_language_parses ()
+let%test "sol.yml: rust service language parses" = test_rust_service_language_parses ()
 
 let%test "sol.yml: unknown service language fails" =
   test_unknown_service_language_fails ()

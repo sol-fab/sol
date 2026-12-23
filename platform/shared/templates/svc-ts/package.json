@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@prometheus-io/client": "^0.16.1",
-    "@sol-fab/obs": "^0.4.0",
+    "@sol-fab/obs": "^0.5.0",
     "@sol-fab/svc": "^0.3.0",
     "fastify": "^5.1.0"
   },

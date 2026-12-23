@@ -1,0 +1,16 @@
+[package]
+name = "{{binary}}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "{{binary}}"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sol-kafka = { git = "https://github.com/sol-fab/sol", rev = "{{revision}}", package = "sol-kafka" }
+sol-obs = { git = "https://github.com/sol-fab/sol", rev = "{{revision}}", package = "sol-obs" }
+sol-worker = { git = "https://github.com/sol-fab/sol", rev = "{{revision}}", package = "sol-worker" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

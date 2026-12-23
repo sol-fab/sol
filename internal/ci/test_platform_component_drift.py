@@ -94,7 +94,7 @@ def hardcode_ts_trace_service(root):
 def downgrade_ts_obs_pin(root):
     path = root / "examples/pluto/app/demo_ts/order_svc/package.json"
     text = path.read_text()
-    path.write_text(text.replace('"@sol-fab/obs": "^0.4.0"', '"@sol-fab/obs": "^0.3.0"', 1))
+    path.write_text(text.replace('"@sol-fab/obs": "^0.5.0"', '"@sol-fab/obs": "^0.4.0"', 1))
 
 
 def drop_ts_loki_pusher(root):
@@ -106,7 +106,7 @@ def drop_ts_loki_pusher(root):
 def downgrade_ts_template_obs_pin(root):
     path = root / "platform/shared/templates/svc-ts/package.json"
     text = path.read_text()
-    path.write_text(text.replace('"@sol-fab/obs": "^0.4.0"', '"@sol-fab/obs": "^0.3.0"', 1))
+    path.write_text(text.replace('"@sol-fab/obs": "^0.5.0"', '"@sol-fab/obs": "^0.4.0"', 1))
 
 
 def duplicate_obs_in_demo_lockfile(root):
@@ -134,9 +134,9 @@ CASES = [
     ("env dropped from the framework's emitted identity", "fail", drop_framework_identity_label),
     ("a rendered identity variable is renamed", "fail", rename_identity_env_var),
     ("the TypeScript trace hardcodes its service name", "fail", hardcode_ts_trace_service),
-    ("the TypeScript obs pin predates identity support", "fail", downgrade_ts_obs_pin),
+    ("the TypeScript obs pin predates the current observability contract", "fail", downgrade_ts_obs_pin),
     ("the TypeScript service stops pushing through makeLokiPusher", "fail", drop_ts_loki_pusher),
-    ("a TypeScript template falls below the identity floor", "fail", downgrade_ts_template_obs_pin),
+    ("a TypeScript template falls below the observability floor", "fail", downgrade_ts_template_obs_pin),
     ("the demo lockfile resolves two @sol-fab/obs versions", "fail", duplicate_obs_in_demo_lockfile),
     ("the real tree", "pass", lambda root: None),
 ]

@@ -174,11 +174,15 @@ let%test "declared events: a missing binding language is rejected" =
 ;;
 
 let%test "declared events: an unknown binding language is rejected" =
-  rejects (event_toml ~language:"rust" event_body) ~names:[ "\"rust\"" ] ()
+  rejects (event_toml ~language:"python" event_body) ~names:[ "\"python\"" ] ()
 ;;
 
 let%test "declared events: a TypeScript binding language is accepted" =
   accepts (event_toml ~language:"typescript" event_body) ()
+;;
+
+let%test "declared events: a Rust binding language is accepted" =
+  accepts (event_toml ~language:"rust" event_body) ()
 ;;
 
 let%test "declared events: a key outside the schema is rejected" =

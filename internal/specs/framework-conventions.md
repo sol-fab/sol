@@ -1,15 +1,18 @@
 # Framework conventions
 
 The cross-language contract every Sol application framework implements
-(DEC-022). OCaml and TypeScript are both first-class application languages, and
+(DEC-022). OCaml, TypeScript and Rust are first-class application languages, and
 parity between them is **capability and behavioural parity, not implementation
 parity**. The conventions below must hold in every language; the code under them
-need not be shared.
+need not be shared. "First-class" here means membership in the contract;
+capability status is defined separately in
+[ADR 0013](../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md).
 
 This page is an index of the conventions, not a second copy of them. Each row
 states the invariant and links the document or code that defines it; the exact
-names, values and mechanics live in that definition. When the two disagree, the
-linked definition wins, and this page is the one to fix.
+names, values and mechanics live in that definition. When this page and the
+linked definition disagree, the linked definition wins, and this page is the one
+to fix.
 
 - **Where it's written for app authors:** [`docs/reference/`](../../docs/reference/)
   (the runtime and substrate contracts).
@@ -19,13 +22,23 @@ linked definition wins, and this page is the one to fix.
 - **Per-language verdicts** (implemented / already equivalent / intentionally
   deferred / not applicable): the complete capability inventory in
   [`typescript-capability-inventory.md`](typescript-capability-inventory.md),
-  which covers every row below and names the ticket that owns each gap; a row
-  added after that audit states its verdict inline. The
+  which covers every row below and names the ticket that owns each gap; the
+  Rust verdicts are in
+  [`rust-capability-inventory.md`](rust-capability-inventory.md); a row
+  added after those audits states its verdict inline. The
   earlier, demo-scoped snapshot is
   [`2026-09-07_typescript_demo_spike.md`](../pipeline/dogfood/2026-09-07_typescript_demo_spike.md)
   (FEAT-080). Silence is not a verdict. The secret/identity rows are deliberately
   recorded as **in flux** while DEC-029/DEC-062/DEC-063 resolve, not assigned a
   verdict this page would then have to retract.
+- **How behavior is verified:** the normative contract is exercised by the
+  language-neutral fixtures in
+  [`conformance/`](conformance/README.md). The per-language verdicts above
+  record implementation progress; they do not assign capability status.
+  [ADR 0013](../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md)
+  defines the ownership boundary, the normative/diagnostic/conformance
+  distinction and the Experimental/Supported/Production-qualified vocabulary;
+  [`language-conformance-plan.md`](language-conformance-plan.md) sequences it.
 
 ## The conventions
 
@@ -36,7 +49,7 @@ linked definition wins, and this page is the one to fix.
 | Lifecycle: `-worker` | Long-running consumer. Stops cleanly on `SIGTERM`; exposes `GET /metrics` on its metrics port. | [`sol-worker.md`](../../framework/ocaml/sol-worker/sol-worker.md) § Lifecycle, § Signal handling |
 | Lifecycle: `-fn` | Runs once and exits: 0 on success, non-zero on error, 130 on `SIGTERM`/`SIGINT`. Metrics are pushed to the Pushgateway, not scraped. | [`sol-fn.md`](../../framework/ocaml/sol-fn/sol-fn.md) § Exit codes, § Behaviour |
 | Kafka wire format | Confluent framing: magic byte `0x00`, 4-byte big-endian schema id, JSON payload, so any Confluent-compatible consumer can decode it. | [`kafka-eio-service.md`](../../framework/ocaml/kafka-eio-service/kafka-eio-service.md) § Wire Format |
-| Schema registry | One subject per topic; the subject's compatibility is set to `FULL` *before* the declared schema is registered, and failing to set it is an error. Registration is a deployment-lifecycle step, never runtime: producers and consumers only read the registry, and a producer whose declared schema is not registered fails at startup. The workspace exposes the projection through an executable `contract/run` (`--json`/`--check`/`--apply`), whose `--json` is the language-neutral contract object, installed at `/usr/local/bin/contract` in every application image. | [`kafka-eio-service.md`](../../framework/ocaml/kafka-eio-service/kafka-eio-service.md) § Contract registration is a deployment step, § Schema compatibility checking |
+| Schema registry | One subject per topic; the subject's compatibility is set to `FULL` *before* the declared schema is registered, and failing to set it is an error. Registration is a deployment-lifecycle step, never runtime: producers and consumers only read the registry, and a producer whose declared schema is not registered fails at startup. The declared events in `events/<team>/sol.toml` are the authority; Sol derives the language-neutral v1 projection (`sol contract project`) and reconciles it (`check`/`apply`). No application image builds or installs a contract binary; `sol deploy` runs the Sol-owned reconciliation once per target with the projection passed to a Sol runner Job. | [`kafka-eio-service.md`](../../framework/ocaml/kafka-eio-service/kafka-eio-service.md) § Contract registration is a deployment step, § Schema compatibility checking; [ADR 0013](../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md) |
 | Contract declaration → generated binding | An event's contract facts — topic, partitions, key, schema — are declared once in `events/<team>/sol.toml` and are language-neutral; `[contract] language` selects the binding, whose destination follows the language. OCaml writes `events/<team>/<team>_contract.ml`, TypeScript writes `app/<team>/contract/src/<team>_contract.ts`. The generated binding is checked in and freshness is validated by `sol check`; `sol contract generate` explicitly updates projections, and the app supplies only its value types and codec. | [`kafka-eio-service.md`](../../framework/ocaml/kafka-eio-service/kafka-eio-service.md) § Contract; DEC-065; FEAT-116, FEAT-129 |
 | Partitioning and key | An event's contract declares the topic's partition count and its message key, and both are language-neutral obligations: the same resolution holds for an OCaml event module and a TypeScript one. Sol creates the topic with the declared count and never reduces it — registering against a topic that has *more* partitions is an error — and the DLQ topic inherits it. Every record sharing a key is handled by one consumer in publication order, so per-entity ordering survives more than one partition; no key means records spread across partitions and no ordering is claimed. | [`kafka-eio-service.md`](../../framework/ocaml/kafka-eio-service/kafka-eio-service.md) § Message Contract, § Message ordering; DEC-021 § Ordering consequence |
 | DLQ | There is no message-level retry: the worker outcome vocabulary is exactly `Ack` \| `Fail`, and a `Fail` leaves the offset uncommitted and stops the consumer. Only framework decode/schema failures are dead-lettered — published raw to `<source>.<canonical-group>.dlq`, keeping the original key and headers, and acknowledged only once that publish succeeds. `<canonical-group>` is the group id sanitized to `[A-Za-z0-9-]` followed by a short hash of the *original* id (BUG-080), so distinct group ids — punctuation variants such as `pay.ments`/`pay_ments`/`pay-ments` included — never share a DLQ topic. Independent retryable work belongs in a Postgres job (`sol-jobs`), enqueued in the transaction that caused it. | [`sol-worker.md`](../../framework/ocaml/sol-worker/sol-worker.md) § Fail stops the consumer, § Error handling; [`kafka-eio-service.md`](../../framework/ocaml/kafka-eio-service/kafka-eio-service.md) § DLQ delivery, § DLQ naming |
@@ -52,6 +65,6 @@ linked definition wins, and this page is the one to fix.
 
 A change to any row is a change to every language's framework. Per `AGENTS.md`
 § *TypeScript-parity tracking*, the ticket that makes it records the
-cross-language consequence in its completion notes: the other language's
+cross-language consequence in its completion notes: every other language's
 verdict, or the ticket that will bring it into line. Update the defining
 document first, then this row if its one-line summary changed.

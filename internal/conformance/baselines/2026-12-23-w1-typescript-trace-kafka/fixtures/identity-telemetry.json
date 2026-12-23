@@ -1,0 +1,231 @@
+{
+  "suite": "sol-conformance",
+  "version": 1,
+  "capability": "identity-telemetry",
+  "normative_sources": [
+    "docs/reference/runtime.md",
+    "docs/architecture/observability-design.md",
+    "internal/specs/framework-conventions.md",
+    "framework/ocaml/sol-obs/sol-obs.md",
+    "framework/ocaml/sol-svc/sol-svc.md",
+    "framework/ocaml/sol-worker/sol-worker.md",
+    "framework/ocaml/sol-fn/sol-fn.md"
+  ],
+  "fixtures": [
+    {
+      "id": "identity.projected_labels",
+      "summary": "The six SOL_* variables become the semantic workload identity labels.",
+      "layer": "core",
+      "data": {
+        "given": {
+          "env": {
+            "SOL_WORKSPACE": "pluto",
+            "SOL_ENV": "production",
+            "SOL_DOMAIN": "payments",
+            "SOL_SERVICE": "charge-svc",
+            "SOL_PRIMITIVE": "svc",
+            "SOL_RELEASE": "r-0123456789abcdef"
+          }
+        },
+        "expect": {
+          "labels": {
+            "workspace": "pluto",
+            "env": "production",
+            "domain": "payments",
+            "service": "charge-svc",
+            "primitive": "svc",
+            "release": "r-0123456789abcdef"
+          }
+        }
+      }
+    },
+    {
+      "id": "identity.service_precedence",
+      "summary": "SOL_SERVICE wins over a caller-provided service name.",
+      "layer": "core",
+      "data": {
+        "given": {
+          "fallback_service": "local-svc",
+          "env": {
+            "SOL_SERVICE": "charge-svc"
+          }
+        },
+        "expect": {
+          "service": "charge-svc"
+        }
+      }
+    },
+    {
+      "id": "identity.env_absent",
+      "summary": "SOL_ENV is absent when no target is resolved; the other labels still apply.",
+      "layer": "core",
+      "data": {
+        "given": {
+          "env": {
+            "SOL_WORKSPACE": "pluto",
+            "SOL_DOMAIN": "payments",
+            "SOL_SERVICE": "charge-svc",
+            "SOL_PRIMITIVE": "svc",
+            "SOL_RELEASE": "r-0123456789abcdef"
+          }
+        },
+        "expect": {
+          "labels": {
+            "workspace": "pluto",
+            "domain": "payments",
+            "service": "charge-svc",
+            "primitive": "svc",
+            "release": "r-0123456789abcdef"
+          },
+          "env_label_absent": true
+        }
+      }
+    },
+    {
+      "id": "metrics.vocabulary",
+      "summary": "Metric names, types, labels and status values are the cross-language vocabulary.",
+      "layer": "core",
+      "data": {
+        "metrics": [
+          {
+            "name": "sol_svc_requests_total",
+            "type": "counter",
+            "labels": [
+              "method",
+              "route",
+              "status_class"
+            ],
+            "label_values": {
+              "status_class": [
+                "2xx",
+                "3xx",
+                "4xx",
+                "5xx"
+              ]
+            }
+          },
+          {
+            "name": "sol_svc_request_duration_seconds",
+            "type": "histogram",
+            "labels": [
+              "method",
+              "route"
+            ]
+          },
+          {
+            "name": "sol_worker_messages_total",
+            "type": "counter",
+            "labels": [
+              "status"
+            ],
+            "label_values": {
+              "status": [
+                "ok",
+                "fail",
+                "ack_failed"
+              ]
+            }
+          },
+          {
+            "name": "sol_worker_message_duration_seconds",
+            "type": "histogram",
+            "labels": []
+          },
+          {
+            "name": "sol_worker_decode_errors_total",
+            "type": "counter",
+            "labels": []
+          },
+          {
+            "name": "sol_fn_invocations_total",
+            "type": "counter",
+            "labels": [
+              "status"
+            ],
+            "label_values": {
+              "status": [
+                "ok",
+                "error",
+                "cancelled"
+              ]
+            }
+          },
+          {
+            "name": "sol_fn_duration_seconds",
+            "type": "histogram",
+            "labels": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "metrics.route_label",
+      "summary": "A parameterised route has one cross-language label form, using :param.",
+      "layer": "core",
+      "data": {
+        "cases": [
+          {
+            "route": "/charges",
+            "label": "/charges"
+          },
+          {
+            "route": "/charges/:id",
+            "label": "/charges/:id"
+          }
+        ]
+      }
+    },
+    {
+      "id": "trace.traceparent",
+      "summary": "W3C traceparent is parsed strictly and propagated on HTTP and Kafka headers.",
+      "layer": "core",
+      "data": {
+        "valid": [
+          {
+            "value": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+            "span_id": "00f067aa0ba902b7",
+            "flags": "01"
+          }
+        ],
+        "invalid": [
+          "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+          "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+          "garbage"
+        ],
+        "headers": {
+          "http": "traceparent",
+          "kafka": "traceparent"
+        },
+        "propagation": [
+          "read on incoming HTTP requests and Kafka messages",
+          "write on outgoing peer calls and produced messages"
+        ]
+      }
+    },
+    {
+      "id": "trace.injection_replaces_existing",
+      "summary": "Publishing or making a peer call sets exactly one traceparent header.",
+      "layer": "core",
+      "data": {
+        "given": {
+          "headers": [
+            [
+              "traceparent",
+              "stale"
+            ],
+            [
+              "x-other",
+              "keep"
+            ]
+          ],
+          "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        },
+        "expect": {
+          "traceparent_count": 1,
+          "x-other": "keep"
+        }
+      }
+    }
+  ]
+}

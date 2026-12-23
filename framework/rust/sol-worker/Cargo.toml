@@ -1,0 +1,21 @@
+[package]
+name = "sol-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sol's Kafka consumer primitive for Rust."
+
+[dependencies]
+axum = { workspace = true }
+futures = { workspace = true }
+prometheus = { workspace = true }
+rdkafka = { workspace = true }
+serde_json = { workspace = true }
+sol-kafka = { path = "../sol-kafka" }
+sol-obs = { path = "../sol-obs" }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

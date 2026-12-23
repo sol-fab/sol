@@ -510,6 +510,45 @@ jobs:
         timeout-minutes: 5
         run: opam exec -- dune build cli/bin/main.exe
 
+      # W1 publishes the authoritative result artifact; it does not gate on
+      # conformance status yet. A failing result is visible in the artifact and
+      # the step log, and is consumed by the capability-status process later.
+      - name: OCaml conformance (core)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: opam exec -- python3 internal/conformance/run.py --adapter ocaml --layer core --run-id "${{ github.run_id }}-${{ github.run_attempt }}" --out conformance-results/ocaml-core.json
+
+      - name: Verify OCaml conformance result
+        run: python3 internal/conformance/verify.py --result conformance-results/ocaml-core.json
+
+      - name: Upload OCaml conformance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-ocaml-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: conformance-results/ocaml-core.json
+          if-no-files-found: ignore
+
+      - name: Build Sol conformance runtime probe
+        timeout-minutes: 5
+        run: opam exec -- dune build internal/conformance/sol/runtime_resolve.exe
+
+      - name: Sol conformance (core)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: opam exec -- python3 internal/conformance/run.py --adapter sol --layer core --run-id "${{ github.run_id }}-${{ github.run_attempt }}" --out conformance-results/sol-core.json
+
+      - name: Verify Sol conformance result
+        run: python3 internal/conformance/verify.py --result conformance-results/sol-core.json
+
+      - name: Upload Sol conformance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-sol-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: conformance-results/sol-core.json
+          if-no-files-found: ignore
+
       # The pinned-release downloads live in the shared script, not `curl | bash`:
       # k3d's and helm's own install scripts live on mutable branches, so piping
       # them to a shell would trust unreviewed content. The versions themselves are
@@ -742,6 +781,9 @@ jobs:
         working-directory: examples/pluto/app/demo_ts
         run: npm ci
 
+      - name: Install conformance adapter dependencies
+        run: npm ci --prefix internal/conformance/typescript
+
       - name: Build and typecheck both services
         working-directory: examples/pluto/app/demo_ts
         run: npm run build -w order-svc -w fulfillment-worker
@@ -772,6 +814,60 @@ jobs:
         # Fail on high-severity production advisories; ignore development dependencies.
         working-directory: examples/pluto/app/demo_ts
         run: npm audit --omit=dev --audit-level=high
+
+      - name: TypeScript conformance (core)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python3 internal/conformance/run.py --adapter typescript --layer core --run-id "${{ github.run_id }}-${{ github.run_attempt }}" --out conformance-results/typescript-core.json
+
+      - name: Verify TypeScript conformance result
+        run: python3 internal/conformance/verify.py --result conformance-results/typescript-core.json
+
+      - name: Upload TypeScript conformance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-typescript-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: conformance-results/typescript-core.json
+          if-no-files-found: ignore
+
+  # The first-party Rust crates. This job does not yet scaffold through the Sol
+  # CLI; cli/test/rust_framework.sh is the local evidence that also exercises
+  # `sol new --language rust` (it needs the OCaml toolchain).
+  rust-framework:
+    needs: classify
+    if: always() && needs.classify.outputs.kind != 'docs-only'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y librdkafka-dev libssl-dev pkg-config
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --component rustfmt
+          rustup default 1.90.0
+
+      - name: Rust framework checks
+        run: bash cli/test/rust_framework.sh --framework-only
+
+      - name: Rust conformance (core)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python3 internal/conformance/run.py --adapter rust --layer core --run-id "${{ github.run_id }}-${{ github.run_attempt }}" --out conformance-results/rust-core.json
+
+      - name: Verify Rust conformance result
+        run: python3 internal/conformance/verify.py --result conformance-results/rust-core.json
+
+      - name: Upload Rust conformance result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-rust-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: conformance-results/rust-core.json
+          if-no-files-found: ignore
 
   # Deploy the TypeScript demo to a real cluster, check readiness and `/healthz`,
   # then send a transaction through Kafka into Postgres. Other TypeScript jobs

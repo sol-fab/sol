@@ -70,6 +70,39 @@
       "gcp": "none",
       "evidence": {},
       "gap": "`@sol-fab/fn@0.1.0` and the `fn-ts` scaffold are published; a generated workspace installs and builds. No deployed CronJob scenario yet."
+    },
+    {
+      "id": "rust-svc",
+      "label": "Rust `-svc`",
+      "local": "partial",
+      "aws": "none",
+      "gcp": "none",
+      "evidence": {
+        "local": "cli/test/rust_framework.sh"
+      },
+      "gap": "Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; Sol-owned contract reconciliation is available; no local-cluster golden path and no cloud evidence."
+    },
+    {
+      "id": "rust-worker",
+      "label": "Rust `-worker`",
+      "local": "partial",
+      "aws": "none",
+      "gcp": "none",
+      "evidence": {
+        "local": "cli/test/rust_framework.sh"
+      },
+      "gap": "Framework crate and scaffold compile; Sol-owned contract reconciliation is available; no local-cluster or cloud evidence."
+    },
+    {
+      "id": "rust-fn",
+      "label": "Rust `-fn`",
+      "local": "partial",
+      "aws": "none",
+      "gcp": "none",
+      "evidence": {
+        "local": "cli/test/rust_framework.sh"
+      },
+      "gap": "Framework crate and scaffold compile and the exit/signal path is unit-tested; no local-cluster CronJob or cloud evidence."
     }
   ],
   "lifecycle": [

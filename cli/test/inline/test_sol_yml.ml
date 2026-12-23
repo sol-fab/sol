@@ -244,7 +244,7 @@ let test_refuses_a_conflicting_language () =
 ;;
 
 let test_refuses_a_sol_yml_it_cannot_parse () =
-  let sol_yml = "services:\n  charge_svc:\n    language: rust\n" in
+  let sol_yml = "services:\n  charge_svc:\n    language: cobol\n" in
   with_workspace sol_yml
   @@ fun root path ->
   let before = read_file path in

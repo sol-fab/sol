@@ -1,0 +1,24 @@
+[package]
+name = "sol-kafka"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sol's Kafka policy layer for Rust: typed contracts, schema registry policy, topic provisioning, Confluent wire format, DLQ routing and trace propagation."
+
+[dependencies]
+md-5 = { workspace = true }
+rdkafka = { workspace = true }
+# Pin the binding to the librdkafka 2.3 line (the same transport the OCaml
+# framework builds against). The wrapper's semver range would otherwise take
+# the newest binding, which requires a much newer system librdkafka.
+rdkafka-sys = "=4.7.0"
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sol-obs = { path = "../sol-obs" }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

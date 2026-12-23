@@ -1,0 +1,154 @@
+{
+  "schema": "sol-conformance-result/v1",
+  "suite": {
+    "name": "sol-conformance",
+    "version": 1,
+    "canonicalization": "sol-canonical-json/v1",
+    "fixtures_revision": "4b2adf750907e5cce2f58df318fa791d183529ee",
+    "fixtures_sha256": "sha256:0ec2b7e244004f80b332ce848c8682c2e96afd94a6c719522286fef7f04194d0"
+  },
+  "run": {
+    "id": "w1-platform-registration-2026-12-23",
+    "layer": "core",
+    "generated_at": "2026-12-23T17:40:41Z",
+    "environment": {
+      "os": "Linux",
+      "os_release": "6.6.87.2-microsoft-standard-WSL2",
+      "machine": "x86_64",
+      "python": "3.12.3",
+      "ci": false,
+      "runner": "local"
+    }
+  },
+  "runtime": {
+    "language": "typescript",
+    "implementation": "@sol-fab/kafka, @sol-fab/obs, @sol-fab/svc",
+    "version": "@prometheus-io/client@0.16.1, @sol-fab/kafka@0.5.3, @sol-fab/obs@0.5.0, @sol-fab/svc@0.3.0",
+    "revision": "sha256:a927cd4ba11d1e7af83a3d40ea7c22dba3c78f1b3a134f1e7ad34c7a1f0a41bb"
+  },
+  "adapter": {
+    "id": "typescript-conformance",
+    "version": "1"
+  },
+  "results": [
+    {
+      "fixture_id": "contract.projection.v1",
+      "capability": "contract-projection",
+      "layer": "core",
+      "status": "pass",
+      "detail": "projection v1 matches"
+    },
+    {
+      "fixture_id": "contract.subject_and_registration",
+      "capability": "contract-projection",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "the fixture is owned by Sol; see the Sol conformance result"
+    },
+    {
+      "fixture_id": "identity.projected_labels",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "all six identity labels are present"
+    },
+    {
+      "fixture_id": "identity.service_precedence",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "SOL_SERVICE wins over the fallback"
+    },
+    {
+      "fixture_id": "identity.env_absent",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "SOL_ENV is absent when no target resolves"
+    },
+    {
+      "fixture_id": "metrics.vocabulary",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_implemented",
+      "detail": "static metric vocabulary probes are not implemented in this W1 adapter yet"
+    },
+    {
+      "fixture_id": "metrics.route_label",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "route labels match"
+    },
+    {
+      "fixture_id": "trace.traceparent",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "traceparent parse matches"
+    },
+    {
+      "fixture_id": "trace.injection_replaces_existing",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "traceparent is injected exactly once"
+    },
+    {
+      "fixture_id": "kafka.wire_format.round_trip",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "all wire fixtures round-trip"
+    },
+    {
+      "fixture_id": "kafka.wire_format.invalid_frames",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "invalid frames are rejected"
+    },
+    {
+      "fixture_id": "kafka.dlq.canonical_group",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "canonical DLQ names match"
+    },
+    {
+      "fixture_id": "kafka.dlq.decode_failure_headers",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "DLQ headers match"
+    },
+    {
+      "fixture_id": "svc.built_in_endpoints",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "pass",
+      "detail": "built-in endpoints are healthy"
+    },
+    {
+      "fixture_id": "svc.sigterm_readiness_and_shutdown",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "pass",
+      "detail": "SIGTERM turns readiness to 503 and the process exits 0"
+    },
+    {
+      "fixture_id": "fn.exit_codes",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "not_implemented",
+      "detail": "TypeScript has no -fn runtime package in Sol yet"
+    }
+  ],
+  "summary": {
+    "error": 0,
+    "fail": 0,
+    "not_applicable": 1,
+    "not_implemented": 2,
+    "pass": 13
+  }
+}

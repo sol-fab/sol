@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sol-fab.dev/schemas/conformance-result-v1.json",
+  "title": "Sol conformance result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "suite",
+    "run",
+    "runtime",
+    "adapter",
+    "results",
+    "summary"
+  ],
+  "properties": {
+    "schema": {
+      "const": "sol-conformance-result/v1"
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "canonicalization",
+        "fixtures_revision",
+        "fixtures_sha256"
+      ],
+      "properties": {
+        "name": {
+          "const": "sol-conformance"
+        },
+        "version": {
+          "const": 1
+        },
+        "canonicalization": {
+          "const": "sol-canonical-json/v1",
+          "description": "Version of the canonicalization rules used for fixtures_sha256. Changing those rules requires a new identifier."
+        },
+        "fixtures_revision": {
+          "type": "string",
+          "description": "Git revision of the fixture set used for this run."
+        },
+        "fixtures_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "SHA-256 over the canonical JSON representation of the parsed fixture set (sorted files, sorted object keys, no insignificant whitespace). An independent verifier recomputes this from a supplied fixture directory."
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "layer",
+        "generated_at",
+        "environment"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifies this run; CI values include the run id and attempt."
+        },
+        "layer": {
+          "enum": [
+            "core",
+            "broker",
+            "cluster",
+            "cloud"
+          ]
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "os",
+            "os_release",
+            "machine",
+            "python",
+            "ci",
+            "runner"
+          ],
+          "properties": {
+            "os": {
+              "type": "string"
+            },
+            "os_release": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "python": {
+              "type": "string"
+            },
+            "ci": {
+              "type": "boolean"
+            },
+            "runner": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "language",
+        "implementation",
+        "version",
+        "revision"
+      ],
+      "properties": {
+        "language": {
+          "enum": [
+            "ocaml",
+            "typescript",
+            "rust",
+            "sol"
+          ],
+          "description": "Runtime identity. 'sol' identifies the platform-owned adapter rather than an application language."
+        },
+        "implementation": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fixture_id",
+          "capability",
+          "layer",
+          "status"
+        ],
+        "properties": {
+          "fixture_id": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string"
+          },
+          "layer": {
+            "enum": [
+              "core",
+              "broker",
+              "cluster",
+              "cloud"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "not_implemented",
+              "not_applicable",
+              "error"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pass",
+        "fail",
+        "not_implemented",
+        "not_applicable",
+        "error"
+      ],
+      "properties": {
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_implemented": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_applicable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

@@ -61,17 +61,19 @@ let identity () =
     taxonomy
 ;;
 
+let service_name ~default () =
+  match List.assoc_opt "service" (identity ()) with
+  | Some value -> value
+  | None -> default
+;;
+
 let dedupe keys =
   List.fold_left (fun acc key -> if List.mem key acc then acc else acc @ [ key ]) [] keys
 ;;
 
 let of_env ~sw ~net ~clock ~mono_clock ~service ?(context = []) () =
   let identity = identity () in
-  let service =
-    match List.assoc_opt "service" identity with
-    | Some value -> value
-    | None -> service
-  in
+  let service = service_name ~default:service () in
   let fields =
     ("service", service)
     :: List.filter (fun (key, _) -> not (String.equal key "service")) (context @ identity)

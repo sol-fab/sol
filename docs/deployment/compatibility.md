@@ -4,17 +4,21 @@ This is the exact supported set for the one product contract described in
 [ADR 0009](../architecture/adr/0009-one-product-contract.md). It covers local
 development, the AWS and GCP Kubernetes production targets, and the AWS and GCP
 target-scoped serverless execution modes, in OCaml and TypeScript, for `-svc`,
-`-worker`, `-fn`, and the durable-task library. ADR 0011 places serverless and
-the provider task lifecycles inside the v0.1 production scope; their evidence
-gates are recorded below.
+`-worker`, `-fn`, and the durable-task library. Rust is also a first-class
+language in the application contract for `-svc`, `-worker`, and `-fn`; Rust
+remains pre-qualification and is not yet in the production admission set. ADR
+0011 places serverless and the provider task lifecycles inside the v0.1
+production scope; their evidence gates are recorded below.
 
 **The contract applies to every combination.** A target that selects the profile
 and resolves outside the set below fails preflight before anything is mutated;
 there is no "accepted but unverified" outcome (DEC-026 §4).
 
-The production preflight admits both contracted providers (AWS and GCP) and both
-contracted languages (OCaml and TypeScript). Evidence status is tracked
-separately in the README's
+The production preflight admits both contracted providers (AWS and GCP) and the
+production-profile languages (OCaml and TypeScript). Rust is a first-class
+language in the contract but remains pre-qualification and is not yet admitted
+by the production preflight. Evidence status is tracked separately in the
+README's
 [Support and conformance](../../README.md#support-and-conformance) table; a
 cell that is `live`, `partial`, or `none` is missing qualification evidence, not
 a different support tier and not a preflight refusal.
@@ -86,6 +90,14 @@ creating provider resources. The evidence rows are generated from
 `internal/qualification/product-matrix.json`; the release gate is in
 `internal/tooling/release/README.md`.
 
+This page records the contract and its evidence gates. It does not by itself
+assign user-facing capability status: **Experimental**, **Supported** and
+**Production-qualified** are derived from conformance and qualification
+evidence as defined in [ADR 0013](../architecture/adr/0013-platform-policy-and-language-adapters.md).
+A language being in the contract is not a claim that every capability is
+Supported. The initial normative fixtures are under
+[`internal/specs/conformance/`](../../internal/specs/conformance/README.md).
+
 ## Guarantee layers
 
 - **Functional:** the same workspace, `sol.yml`/`sol.toml` and code work
@@ -104,13 +116,13 @@ not an end-to-end availability SLO. Sol does not promise an availability
 percentage. The numeric bounds in the qualification matrix are targets to
 measure.
 
-## Supported combinations
+## Contract combinations
 
-| Environment | OCaml | TypeScript |
-|---|---|---|
-| local (`sol local deploy`, `sol local run`) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once `@sol-fab/worker@0.2.0` and `@sol-fab/fn@0.1.0` are published |
-| AWS (`aws/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript packages are published and the generated-workspace/live evidence lands |
-| GCP (`gcp/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript packages are published and the generated-workspace/live evidence lands |
+| Environment | OCaml | TypeScript | Rust |
+|---|---|---|---|
+| local (`sol local deploy`, `sol local run`) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once `@sol-fab/worker@0.2.0` and `@sol-fab/fn@0.1.0` are published | `-svc`, `-worker`, `-fn` (pre-qualification) |
+| AWS (`aws/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript packages are published and the generated-workspace/live evidence lands | `-svc`, `-worker`, `-fn` once registered and qualified |
+| GCP (`gcp/<region>` target) | `-svc`, `-worker`, `-fn` | `-svc`, `-worker`, `-fn` once the TypeScript packages are published and the generated-workspace/live evidence lands | `-svc`, `-worker`, `-fn` once registered and qualified |
 
 Local is development by design. AWS and GCP Kubernetes targets and both
 serverless execution modes are contracted at the production profile. BYO is a
@@ -168,7 +180,9 @@ does not need `$SOL_HOME` or a Sol source checkout to build.
 | Alloy chart | 1.12.1 | `platform/shared/components.json` (`versions`) |
 | Tempo chart | 2.3.0 | `platform/shared/components.json` (`versions`) |
 | Prometheus chart | 25.20.1 | `platform/shared/components.json` (`versions`) |
-| TypeScript framework | `@sol-fab/svc` 0.3.0, `@sol-fab/worker` 0.2.0, `@sol-fab/fn` 0.1.0, `@sol-fab/kafka` 0.5.2, `@sol-fab/obs` 0.4.0, `@sol-fab/jobs` 0.1.2, `@sol-fab/outbox` 0.2.0, `@sol-fab/retry` 0.1.0 | the workspace manifests; all are published on npm |
+| TypeScript framework | `@sol-fab/svc` 0.3.0, `@sol-fab/worker` 0.2.0, `@sol-fab/fn` 0.1.0, `@sol-fab/kafka` 0.5.3, `@sol-fab/obs` 0.5.0, `@sol-fab/jobs` 0.1.2, `@sol-fab/outbox` 0.2.0, `@sol-fab/retry` 0.1.0 | the workspace manifests; all are published on npm |
+| Rust framework | `sol-obs`, `sol-retry`, `sol-kafka`, `sol-svc`, `sol-worker`, `sol-fn` at the Sol revision (pre-alpha; not yet published to crates.io) | the workspace unit's `Cargo.toml`, by immutable git revision |
+| Rust | `>= 1.88`; generated Dockerfiles pin the toolchain at 1.90.0 | the generated `Dockerfile`; ADR 0012 |
 | TypeScript `-fn` | `@sol-fab/fn` 0.1.0 is published; a generated workspace installs and builds, but no CronJob scenario has run | tracked in the README support table |
 | Workspace framework deps | per-workspace immutable pins (DEC-025) | the workspace's `dune-project`, `*.opam`, `package-lock.json` |
 
@@ -194,6 +208,10 @@ These are gaps in the evidence table, not exclusions from the contract:
 - TypeScript function and worker readiness are published
   (`@sol-fab/worker@0.2.0`, `@sol-fab/fn@0.1.0`); a generated workspace installs
   and builds. No live CronJob or worker-readiness scenario has run yet.
+- Rust is local-only evidence: the framework crates and scaffolds build and
+  Sol-owned contract reconciliation is available, but there is no local-cluster
+  golden path yet, and Rust has no cloud or production-profile evidence
+  (`internal/specs/rust-capability-inventory.md`).
 - AWS's independent Kafka delivery observation is blocked (#1593).
 - Per-target Grafana TLS+OIDC configuration is implemented and guarded; live
   login and dashboard visibility remain the qualification evidence.

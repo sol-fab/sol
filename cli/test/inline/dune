@@ -6,6 +6,7 @@
    ../fixtures/terraform-output-gcp-cloud.json
    (source_tree ../../../platform/cloud)
    (source_tree ../../../examples/pluto)
+   (source_tree ../../../internal/specs/conformance/fixtures)
    (source_tree ../../../internal/fixtures/venus)))
  (preprocess
   (pps ppx_windtrap))

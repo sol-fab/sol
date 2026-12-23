@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { makeLokiPusher, routeLabel, statusClassOf } from "@sol-fab/obs";
+import { httpMethodLabel, makeLokiPusher, routeLabel, statusClassOf } from "@sol-fab/obs";
 import { createWorkloadIdentityGuard, runService, type ServiceLifecycle } from "@sol-fab/svc";
 import { makeSvcMetrics } from "./metrics.js";
 
@@ -48,8 +48,9 @@ app.addHook("onRequest", async (req, reply) => {
 
 app.addHook("onResponse", async (req, reply) => {
   const route = routeLabel(req.routeOptions?.url);
-  requestsTotal.inc({ method: req.method, route, status_class: statusClassOf(reply.statusCode) });
-  requestDuration.observe({ method: req.method, route }, reply.elapsedTime / 1000);
+  const method = httpMethodLabel(req.method);
+  requestsTotal.inc({ method, route, status_class: statusClassOf(reply.statusCode) });
+  requestDuration.observe({ method, route }, reply.elapsedTime / 1000);
 });
 
 app.get("/healthz", async () => ({ status: "ok" }));

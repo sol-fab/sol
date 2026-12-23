@@ -115,23 +115,13 @@ let resolve_run ?(include_functions = true) ?(report_contract = true) workspace_
       Error (Sol_cli_exit.reported ())
   in
   let* () =
-    if report_contract
-    then
-      Sol_cli_contract.report
-        ~workspace:facts.Sol_cli_workspace_model.root
-        ~registry_url:Sol_cli_local_run.dev_registry_url
-        ~scope:resolved.requested_scope
-        ~mode:Sol_cli_contract.Apply
-      |> Sol_cli_exit.of_msg
-    else
-      Sol_cli_contract.run
-        ~echo:false
-        ~workspace:facts.Sol_cli_workspace_model.root
-        ~registry_url:Sol_cli_local_run.dev_registry_url
-        ~scope:resolved.requested_scope
-        ~mode:Sol_cli_contract.Apply
-      |> Result.map ignore
-      |> Sol_cli_exit.of_msg
+    Sol_cli_contract.report
+      ~echo:report_contract
+      ~workspace:facts.Sol_cli_workspace_model.root
+      ~registry_url:Sol_cli_local_run.dev_registry_url
+      ~mode:Sol_cli_contract.Apply
+      ()
+    |> Sol_cli_exit.of_msg
   in
   Ok (services, plan)
 ;;

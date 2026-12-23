@@ -132,21 +132,24 @@ type event_decl =
 type binding_language =
   | Ocaml
   | Typescript
+  | Rust
 
 let binding_language_of_string = function
   | "ocaml" -> Ok Ocaml
   | "typescript" -> Ok Typescript
+  | "rust" -> Ok Rust
   | other ->
     Error
       (Printf.sprintf
-         "unknown contract language %S — supported values are \"ocaml\" and \
-          \"typescript\""
+         "unknown contract language %S — supported values are \"ocaml\", \"typescript\" \
+          and \"rust\""
          other)
 ;;
 
 let binding_language_to_string = function
   | Ocaml -> "ocaml"
   | Typescript -> "typescript"
+  | Rust -> "rust"
 ;;
 
 type t =

@@ -99,5 +99,5 @@ and that SIGTERM permits the drain.
 - Zone-failure tolerance is **not** claimed (DEC-026 does not select it),
   autoscaling (HPA/KEDA) and generic scheduling configuration are out of scope,
   and no stateful-member workload kind is introduced.
-- The contract applies equally to OCaml and TypeScript workloads; it is
+- The contract applies equally to OCaml, TypeScript and Rust workloads; it is
   language-neutral.

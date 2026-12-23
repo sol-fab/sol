@@ -550,18 +550,25 @@ let warn_not_owned_declared
 
 let contract_reconciliation ctx (plan : Sol_cli_deployment_plan.t) =
   let workspace = ctx.facts.Sol_cli_workspace_model.root in
-  if not (Sol_cli_contract.has_projection ~workspace)
-  then Ok ()
-  else
-    Sol_cli_contract.reconciliation_images plan.Sol_cli_deployment_plan.services
-    |> Sol_cli_result.map_list (fun (namespace, image, secret_name, consumer) ->
+  let* projection = Sol_cli_contract_projection.of_workspace ~root:workspace in
+  match Sol_cli_contract_projection.events_of_projection projection with
+  | Error error -> Error error
+  | Ok [] -> Ok ()
+  | Ok _ ->
+    let projection = Yojson.Safe.to_string projection in
+    let* image = Sol_cli_migration_job.runner_image () in
+    Sol_cli_contract.reconciliation_targets
+      ~kafka:plan.Sol_cli_deployment_plan.kafka
+      plan.Sol_cli_deployment_plan.services
+    |> Sol_cli_result.map_list (fun (namespace, secret_name, consumer) ->
       Sol_cli_contract.reconcile_in_destination
         ~ctx:ctx.execution.cluster
         ~kafka:plan.Sol_cli_deployment_plan.kafka
         ~secret_name
         ~consumer
         ~namespace
-        ~image)
+        ~image
+        ~projection)
     |> Result.map (fun _ -> ())
 ;;
 

@@ -1,0 +1,14 @@
+[package]
+name = "{{binary}}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "{{binary}}"
+path = "src/main.rs"
+
+[dependencies]
+sol-obs = { git = "https://github.com/sol-fab/sol", rev = "{{revision}}", package = "sol-obs" }
+sol-svc = { git = "https://github.com/sol-fab/sol", rev = "{{revision}}", package = "sol-svc" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

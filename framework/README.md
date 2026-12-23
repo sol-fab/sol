@@ -6,6 +6,10 @@ First-party implementations of Sol's [application contract](../docs/reference/).
   `sol-fn`, `sol-jobs`, `sol-task`, `sol-obs`, plus the internal `sol-runtime`/`sol-env`
   plumbing and `kafka-eio-service`). These are the supported application-facing
   API; each package's `.md` next to its `lib/` is its spec.
+- [`rust/`](rust/README.md) — the Rust framework crates (`sol-obs`, `sol-retry`,
+  `sol-kafka`, `sol-svc`, `sol-worker`, `sol-fn`) and their Cargo workspace.
+  The current verdicts and gaps are in the
+  [Rust capability inventory](../internal/specs/rust-capability-inventory.md).
 - [`typescript/`](typescript/README.md) — the TypeScript framework packages
   (`@sol-fab/kafka`, `@sol-fab/obs`, `@sol-fab/svc`, `@sol-fab/worker`). They
   are published to npm from their own public repositories, the same extraction

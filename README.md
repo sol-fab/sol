@@ -4,7 +4,7 @@
 
 # Sol
 
-Sol is an open-source software factory for backend systems. Write domain logic in **OCaml or TypeScript** — both are first-class application languages on one language-neutral platform. Sol scaffolds, builds, packages, and deploys either, against a single contract: the same schema-registry conventions, trace propagation, metric vocabulary, retry/DLQ semantics, and deploy lifecycle, in every language. OCaml is the deepest-supported path and where Sol's architecture is proven; TypeScript is the broadest on-ramp for backend developers. (Sol's own CLI and platform are written in OCaml, and are language-neutral in what they do.) Its conventions are regular enough that AI coding agents produce correct output without touching Kubernetes internals, and OCaml's type system (no null, errors as values, exhaustive pattern matching, Eio's structured concurrency) catches entire classes of bugs before they ship.
+Sol is an open-source software factory for backend systems. Write domain logic in **OCaml, TypeScript or Rust** — all three are first-class application languages on one language-neutral platform. Sol scaffolds, builds, packages, and deploys any of them, against a single contract: the same schema-registry conventions, trace propagation, metric vocabulary, retry/DLQ semantics, and deploy lifecycle, in every language. OCaml is the deepest-supported path and where Sol's architecture is proven; Rust is the high-assurance path that leans on its mature backend crates; TypeScript is the broadest on-ramp for backend developers. (Sol's own CLI and platform are written in OCaml, and are language-neutral in what they do.) Its conventions are regular enough that AI coding agents produce correct output without touching Kubernetes internals, and OCaml's type system (no null, errors as values, exhaustive pattern matching, Eio's structured concurrency) catches entire classes of bugs before they ship.
 
 Sol's promise is a PaaS-simple deployment experience on infrastructure you own.
 The factory is Sol's; the cloud account, registry, database and DNS are yours, and
@@ -98,7 +98,7 @@ A release is self-contained: `sol-vX.Y.Z/bin/sol` uses only the assets in
 `sol-vX.Y.Z/share/sol/vX.Y.Z/` (Terraform roots, Helm values, dashboards) and the
 migration-runner image published with that version, pinned by digest
 (see [installation](docs/guides/installation.md)). It needs glibc 2.35 or newer
-(Ubuntu 22.04+) and the `libpq5` and `libgmp10` libraries. The install can be
+(Ubuntu 22.04+) and the `librdkafka1`, `libpq5` and `libgmp10` libraries. The install can be
 read-only: `sol plan` and `sol deploy` run Terraform in a working directory of its own per target,
 under `~/.local/share/sol/terraform/`.
 
@@ -118,6 +118,8 @@ a little more, and none of it is covered by `dune build` alone:
   opam index first (`opam update`) — a stale index does not know about 5.4.1 — then
   `opam switch create 5.4.1` and `opam install dune` (a fresh switch has no dune).
 - **System packages:** `librdkafka-dev libpq-dev libpq5 build-essential pkg-config`.
+- **Rust framework work:** Rust >= 1.88 (the application crates are in
+  `framework/rust/`; `cargo test --workspace`).
 - **Eleven external `*-eio` packages.** `sol.opam` depends on `kafka-eio`,
   `obs-eio`, `obs-loki-eio`, `obs-prometheus-eio`, `obs-tempo-eio`, `pg-eio`,
   `aws-eio`, `s3-eio`, `dynamodb-eio`, `lambda-eio`, and `https-eio`. Several are
@@ -236,9 +238,32 @@ JavaScript workspace to consume them (DEC-024). CI deploys it for real
 (`golden-path-smoke-ts`, plus the demo's own install/typecheck and Dockerfile
 smoke jobs), so the deployed path is exercised, not merely claimed.
 
-`sol new svc` and `sol new worker` support `--language typescript`; OCaml
-remains the default. `sol new fn` currently supports OCaml only. See
-[application authoring](docs/guides/application-authoring.md) for both languages.
+`sol new svc`, `sol new worker` and `sol new fn` support `--language typescript`
+and `--language rust`; OCaml remains the default. See
+[application authoring](docs/guides/application-authoring.md) for the languages.
+
+### Rust
+
+Rust is a first-class language in the contract-membership sense ([ADR 0012](docs/architecture/adr/0012-rust-application-language.md),
+[ADR 0013](docs/architecture/adr/0013-platform-policy-and-language-adapters.md)):
+the same application model and operational conventions, implemented on the
+Rust ecosystem (`tokio`, `axum`, `rdkafka` over the same `librdkafka` the OCaml
+framework uses, `serde`, `jsonwebtoken`, `prometheus`) with first-party crates
+supplying Sol's policy. The crates live in
+[`framework/rust/`](framework/rust/README.md): `sol-obs`, `sol-retry`,
+`sol-kafka`, `sol-svc`, `sol-worker` and `sol-fn`. A generated workspace pins
+them by immutable git revision, like the OCaml workspace pins its opam
+packages.
+
+Rust is pre-qualification: scaffolded `-svc`, `-worker` and `-fn` units build
+and the local path is exercised, but cloud deployment, production-profile
+admission and the full contract are still gaps recorded in the
+[Rust capability inventory](internal/specs/rust-capability-inventory.md). The
+contract-registration path is Sol-owned deployment reconciliation, not a
+Rust-specific runner; Rust also lacks `sol-jobs`/`sol-outbox`. Under ADR 0013,
+Rust runtime capabilities are **Experimental** until they pass the shared
+conformance suite; being a first-class language does not mean every capability
+is supported or production-qualified.
 
 ---
 
@@ -274,14 +299,26 @@ the [Tutorial](docs/guides/tutorial.md), [Factory Pipeline](docs/architecture/de
 
 ## Support and conformance
 
-The contract is `production-single-region/v1`: local, AWS and GCP; OCaml and
-TypeScript; `-svc`, `-worker` and `-fn`. Every AWS and GCP combination is
+The contract is `production-single-region/v1`: local, AWS and GCP; OCaml,
+TypeScript and Rust; `-svc`, `-worker` and `-fn`. Every AWS and GCP combination is
 contracted at the production profile; local is development by design. The table
 below is the evidence currently established for each cell, not a support tier
 and not a roadmap. The contract and provider realizations are in
 [compatibility](docs/deployment/compatibility.md); the guarantee is
 [ADR 0009](docs/architecture/adr/0009-one-product-contract.md). Work state is
 GitHub Issues, and detailed evidence is under `internal/qualification/`.
+
+**"First-class language" means membership in this contract**, not that every
+capability is Production-qualified. Capability status is separate and
+evidence-derived: **Experimental** (usable, not conformance-gated),
+**Supported** (the documented capability set passes the normative conformance
+suite for the named environments) or **Production-qualified** (Supported plus
+production-profile evidence). [ADR 0013](docs/architecture/adr/0013-platform-policy-and-language-adapters.md)
+defines the ownership boundary and vocabulary; the normative behavior and
+initial fixtures are in the [conformance contract](internal/specs/conformance/README.md),
+and the sequencing is in the [implementation plan](internal/specs/language-conformance-plan.md).
+Until a capability has a conformance result, its status is Experimental; the
+evidence table below is the qualification measurement, not the status ledger.
 
 <!-- BEGIN GENERATED: product-status -->
 ### Workloads
@@ -294,6 +331,9 @@ GitHub Issues, and detailed evidence is under `internal/qualification/`.
 | TypeScript `-svc` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-25-alpha52-gcp.md) | No live AWS scenario; GCP is mechanism-only on alpha.52. The demo pins @sol-fab/svc@0.2.0 while the scaffold pins 0.3.0. |
 | TypeScript `-worker` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-25-alpha52-gcp.md) | No live AWS scenario; GCP is mechanism-only on alpha.52. The demo pins @sol-fab/svc@0.2.0 while the scaffold pins 0.3.0. |
 | TypeScript `-fn` | none | none | none | — | `@sol-fab/fn@0.1.0` and the `fn-ts` scaffold are published; a generated workspace installs and builds. No deployed CronJob scenario yet. |
+| Rust `-svc` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; Sol-owned contract reconciliation is available; no local-cluster golden path and no cloud evidence. |
+| Rust `-worker` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile; Sol-owned contract reconciliation is available; no local-cluster or cloud evidence. |
+| Rust `-fn` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the exit/signal path is unit-tested; no local-cluster CronJob or cloud evidence. |
 
 ### Lifecycle and observability
 
@@ -336,7 +376,7 @@ GitHub Issues, and detailed evidence is under `internal/qualification/`.
 Evidence: `local` = repeatable local test; `live` = deployed and behaviorally
 verified; `partial` = some evidence; `prod` = production-profile evidence;
 `none` = no qualifying evidence. The contract still applies to every cell;
-a status is a measurement, not a product tier.
+an evidence cell is a measurement, not a product tier.
 <!-- END GENERATED: product-status -->
 
 The table is generated from
@@ -350,6 +390,19 @@ Target-scoped `execution: serverless` evidence is tracked separately in
 scope under ADR 0011, but the production cells above cover the Kubernetes/local
 workloads; serverless and task execution rows are still being added to the
 evidence matrix. Inclusion is not a qualification claim.
+
+The evidence cells and capability status are different records. A capability
+with a green implementation test but no conformance result is Experimental; a
+capability with production evidence but a language gap is not therefore
+Supported in that language. Status is recorded with its capability,
+environment and evidence revision, and can be withdrawn when the evidence
+changes. At the adoption of ADR 0013 the shared conformance suite is being
+introduced; the first core harness and adapters are in
+[`internal/conformance/`](internal/conformance/README.md), and CI publishes
+`conformance-results/<language>-core.json` artifacts. Runtime capabilities
+remain Experimental until those results establish Supported for a named
+capability and environment; a failing fixture is a finding, not a status
+promotion.
 
 Sol is pre-alpha and not yet production-stable for the full contract. The typed
 qualification core remains offline MECHANISM-only; the live rows and their
@@ -369,7 +422,7 @@ building it:
 ```text
 sol/
 ├── cli/         # the `sol` CLI and the platform implementation it drives
-├── framework/   # first-party implementations: OCaml here, TypeScript in sibling repos
+├── framework/   # first-party implementations: OCaml and Rust here, TypeScript in sibling repos
 ├── examples/    # runnable applications that teach the product (start with pluto)
 ├── docs/        # for people using Sol: guides, reference (the application contract), deployment, architecture
 └── internal/    # maintainer machinery: ci, qualification, tooling, fixtures
@@ -386,7 +439,9 @@ sol/
 - [Tutorial](docs/guides/tutorial.md) — full walkthrough, start to finish
 - [Contract](docs/reference/README.md) — the language-neutral application contract
 - [TypeScript packages](https://github.com/sol-fab/sol-typescript) — the published `@sol-fab/*` packages ([`kafka`](https://github.com/loganbnielsen/sol-kafka), [`obs`](https://github.com/loganbnielsen/sol-obs), `svc`, `worker`, `fn`, `jobs`, `outbox`, `retry`), plus the [`demo_ts`](examples/pluto/app/demo_ts/README.md) showcase
+- [Rust framework](framework/rust/README.md) — first-party crates and the [Rust capability inventory](internal/specs/rust-capability-inventory.md)
 - [Product Architecture](docs/architecture/product-architecture.md) — factory model, design principles, ownership lanes
+- [Platform policy and language adapters](docs/architecture/adr/0013-platform-policy-and-language-adapters.md) — ownership boundaries and capability status across languages
 - [Factory Pipeline](docs/architecture/devops-pipeline.md) — what each `sol` command does
 - [Deployment escape hatches](docs/deployment/escape-hatches.md) — `sol.toml` reference
 - [Developer experience](docs/developer-experience.md) — current product behavior, ownership, and lifecycle

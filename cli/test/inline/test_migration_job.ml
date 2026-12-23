@@ -307,6 +307,7 @@ esac
            ~consumer:false
            ~namespace:"pluto-payments"
            ~image:"candidate@sha256:abc"
+           ~projection:{|{"version":1,"events":[]}|}
        with
        | Ok () -> Windtrap.fail "contract success hid a surviving Job"
        | Error message ->
@@ -488,6 +489,7 @@ let%test "contract cleanup: a failed Job remains available for inspection" =
         ~consumer:false
         ~namespace:"pluto-payments"
         ~image:"candidate@sha256:abc"
+        ~projection:{|{"version":1,"events":[]}|}
     in
     Windtrap.equal
       Windtrap.bool
@@ -499,4 +501,13 @@ let%test "contract cleanup: a failed Job remains available for inspection" =
       ~msg:"the diagnostic Job survives"
       false
       (Sol_cli_string.contains ~needle:"delete" (calls ())))
+;;
+
+let%test "job names: rapid submissions generate distinct run ids" =
+  let ids = List.init 100 (fun _ -> Sol_cli_migration_job.fresh_run_id ()) in
+  Windtrap.equal
+    Windtrap.int
+    ~msg:"one hundred rapid submissions have one hundred distinct names"
+    100
+    (List.length (List.sort_uniq String.compare ids))
 ;;

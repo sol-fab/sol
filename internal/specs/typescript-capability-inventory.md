@@ -15,8 +15,8 @@ underneath may differ.
 | `@sol-fab/svc` | `0.3.0` | `runService`, `isReady`, shutdown delay, workload-identity guard, peer helpers |
 | `@sol-fab/worker` | `0.2.0` | `runWorker` plus `createWorkerHealth`; published on npm |
 | `@sol-fab/fn` | `0.1.0` | run-once CronJob contract; published on npm |
-| `@sol-fab/kafka` | `0.5.2` | Confluent wire format, schema/topic registration, DLQ, outcomes |
-| `@sol-fab/obs` | `0.4.0` | workload identity, Loki labels/flush, traceparent helpers |
+| `@sol-fab/kafka` | `0.5.3` | Confluent wire format, schema/topic registration, DLQ, outcomes |
+| `@sol-fab/obs` | `0.5.0` | workload identity, Loki labels/flush, strict traceparent helpers |
 | `@sol-fab/jobs` | `0.1.2` | leased Postgres queue |
 | `@sol-fab/outbox` | `0.2.0` | transactional outbox/relay |
 | `@sol-fab/retry` | `0.1.0` | shared retry vocabulary |
@@ -38,12 +38,12 @@ aligned to `0.3.0`.
 | `-worker` outcome vocabulary | `Ack \| Fail`; `Fail` stops the consumer and leaves the offset uncommitted | `ACK`/fail; `wireCrashListener` stops the consumer | implemented |
 | `-fn` lifecycle | `Fn.Make`: one run, exit 0/1/130, Pushgateway metrics, SIGTERM cancel | `runFn`: one run, exit 0/1/130, AbortSignal, `sol_fn_*` metrics and Pushgateway | implemented in package/template; generated build verified |
 | Confluent wire format | magic `0x00` + BE u32 id + JSON | `encodeWire`/`decodeWire` | implemented, byte-compatible |
-| Schema registry | `register_contract` sets `FULL` then registers, both fatal; runtime read-only | `registerContract`/`connectTopic`; projection CLI | implemented |
+| Schema registry | `register_contract` sets `FULL` then registers, both fatal; runtime read-only; projection and reconciliation are Sol-owned (W2) | `registerContract`/`connectTopic`; package projection helpers remain, but no workspace `contract/run` is required | implemented |
 | Partitioning and key | declared partitions/key; no reduction | `TopicContract`/`registerTopic`; no reduction | implemented |
 | DLQ naming | `<source>.<canonical-group>.dlq` with a 12-hex MD5 suffix | same rule in `dlqTopicName` | implemented (BUG-117 fixed) |
 | Worker metrics | `sol_worker_messages_total{status}`, `sol_worker_decode_errors_total` | same names and `ok \| fail \| ack_failed` vocabulary | implemented |
 | Service metrics | `sol_svc_requests_total`, `sol_svc_request_duration_seconds` | `@sol-fab/obs` helpers match names/labels | implemented |
-| Trace propagation | W3C `traceparent` on HTTP/Kafka | `traceparentOf`/`extractTraceparent` | implemented |
+| Trace propagation | W3C `traceparent` on HTTP/Kafka | `traceparentOf`/`extractTraceparent`/`injectTraceparent`, with strict W3C parsing in `@sol-fab/obs` | implemented |
 | Logs/metrics identity | `Sol_obs.of_env` labels, `flush` | `workloadIdentity`, Loki `labels`, `flush` | implemented |
 | Config | `config_of_env` requires brokers, security, schema registry and Redpanda admin | `kafkaConfigFromEnv` requires brokers and security; schema/admin URLs are read at their use sites | partial: transport posture and broker config are equivalent; the schema/admin requirement is not one helper |
 | Secrets | `Secret.get` with declared authority | apps read env; no TypeScript `Secret.get` | gap owned by DEC-029 |

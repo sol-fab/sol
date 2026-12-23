@@ -328,14 +328,54 @@ let recipe_of_typescript ~root ~base_env ~secret_env (svc : Sol_cli_manifest.ser
     }
 ;;
 
+let recipe_of_rust ~root ~base_env ~secret_env (svc : Sol_cli_manifest.service) =
+  let unit_dir = svc.Sol_cli_manifest.dir in
+  let manifest = Filename.concat unit_dir "Cargo.toml" in
+  let manifest_path = Filename.concat (join root unit_dir) "Cargo.toml" in
+  let* () =
+    if Sys.file_exists manifest_path
+    then Ok ()
+    else
+      Error
+        (Printf.sprintf
+           "declares language: rust, but its Cargo.toml could not be read (%s: no such \
+            file)"
+           manifest_path)
+  in
+  let binary = Sol_cli_kubernetes_name.normalize svc.Sol_cli_manifest.name in
+  Ok
+    { label = label svc
+    ; language = Sol_cli_compat.Rust
+    ; build = Some { argv = [ "cargo"; "build"; "--manifest-path"; manifest ]; cwd = "" }
+    ; launch =
+        { argv = [ Filename.concat unit_dir ("target/debug/" ^ binary) ]; cwd = "" }
+    ; artifact = Filename.concat unit_dir ("target/debug/" ^ binary)
+    ; env =
+        List.fold_left (fun env (key, value) -> set_env key value env) base_env secret_env
+        @ dev_identity ~root svc
+    }
+;;
+
 let recipe ~root ~base_env ~secret_env (svc : Sol_cli_manifest.service) language =
   match language with
   | Sol_cli_compat.Ocaml -> recipe_of_ocaml ~root ~base_env ~secret_env svc
   | Sol_cli_compat.Typescript -> recipe_of_typescript ~root ~base_env ~secret_env svc
+  | Sol_cli_compat.Rust -> recipe_of_rust ~root ~base_env ~secret_env svc
 ;;
 
 let runtime_environment () =
-  let inherited_keys = [ "PATH"; "HOME"; "TMPDIR"; "TMP"; "TEMP"; "LANG"; "LC_ALL" ] in
+  let inherited_keys =
+    [ "PATH"
+    ; "HOME"
+    ; "TMPDIR"
+    ; "TMP"
+    ; "TEMP"
+    ; "LANG"
+    ; "LC_ALL"
+    ; "CARGO_HOME"
+    ; "RUSTUP_HOME"
+    ]
+  in
   Unix.environment ()
   |> Array.to_list
   |> List.filter_map (fun entry ->
@@ -446,8 +486,8 @@ let plan ?(secret_values = []) ~root ~facts services =
                     Error
                       ( label svc
                       , Printf.sprintf
-                          "declares no language; add `language: ocaml` (or typescript) \
-                           under services.%s in sol.yml"
+                          "declares no language; add `language: ocaml` (or typescript or \
+                           rust) under services.%s in sol.yml"
                           svc.name ))))))
   in
   match
@@ -471,7 +511,7 @@ let plan ?(secret_values = []) ~root ~facts services =
       |> List.filter_map (fun r ->
         match r.language with
         | Sol_cli_compat.Ocaml -> Some r.artifact
-        | Sol_cli_compat.Typescript -> None)
+        | Sol_cli_compat.Typescript | Sol_cli_compat.Rust -> None)
     in
     let ocaml_build =
       match dune_targets with

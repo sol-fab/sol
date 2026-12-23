@@ -151,7 +151,7 @@ def render(document: dict) -> str:
         "Evidence: `local` = repeatable local test; `live` = deployed and behaviorally",
         "verified; `partial` = some evidence; `prod` = production-profile evidence;",
         "`none` = no qualifying evidence. The contract still applies to every cell;",
-        "a status is a measurement, not a product tier.",
+        "an evidence cell is a measurement, not a product tier.",
         "",
     ]
     return "\n".join(blocks)

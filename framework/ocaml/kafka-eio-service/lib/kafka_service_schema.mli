@@ -4,6 +4,16 @@ type compatibility = Confluent_registry.compatibility =
   | No_schema_registered
 
 module Schema : sig
+  val check_schema
+    :  ?ca_file:string
+    -> net:_ Eio.Net.t
+    -> clock:_ Eio.Time.clock
+    -> registry_url:string
+    -> topic_name:string
+    -> schema:string
+    -> unit
+    -> (unit, string) result
+
   val check
     :  ?ca_file:string
     -> net:_ Eio.Net.t

@@ -1,0 +1,17 @@
+[package]
+name = "sol-fn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sol's run-once function primitive for Rust: exit codes, signals and Pushgateway metrics."
+
+[dependencies]
+prometheus = { workspace = true }
+reqwest = { workspace = true }
+sol-obs = { path = "../sol-obs" }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

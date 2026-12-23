@@ -73,7 +73,6 @@ while IFS= read -r p; do
     examples/pluto/app/checkout/*)     note ocaml ;;
     examples/pluto/app/comms/*)        note ocaml ;;
     examples/pluto/app/payments/*)     note ocaml ;;
-    examples/pluto/contract/*)         note ocaml ;;
     examples/pluto/lib/*)              note ocaml ;;
     internal/fixtures/local-demo/*)    note ocaml ;;
     internal/fixtures/venus/*)         note ocaml ;;

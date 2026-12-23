@@ -1,0 +1,23 @@
+[package]
+name = "sol-conformance-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Sol conformance adapter for the Rust framework crates."
+
+[[bin]]
+name = "sol-conformance-rust"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+sol-fn = { path = "../../../framework/rust/sol-fn" }
+sol-kafka = { path = "../../../framework/rust/sol-kafka" }
+sol-obs = { path = "../../../framework/rust/sol-obs" }
+sol-svc = { path = "../../../framework/rust/sol-svc" }
+tokio = { workspace = true }

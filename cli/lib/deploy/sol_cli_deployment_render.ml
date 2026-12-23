@@ -421,7 +421,8 @@ let render_spec
     ; consumes_kafka = s.consumes_kafka
     ; readiness_path =
         (match s.language with
-         | Some (Sol_cli_compat.Ocaml | Sol_cli_compat.Typescript) -> "/readyz"
+         | Some (Sol_cli_compat.Ocaml | Sol_cli_compat.Typescript | Sol_cli_compat.Rust)
+           -> "/readyz"
          | None -> "/healthz")
     }
   in

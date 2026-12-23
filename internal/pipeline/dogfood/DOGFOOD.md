@@ -48,8 +48,8 @@ sudo apt-get install -y \
 
 `librdkafka-dev` and `libpq-dev` are needed at build time because the generated
 workspace links Sol framework source (including C FFI stubs) via `vendor/`.
-`libpq5` is a runtime dependency of the `sol` binary itself — install it before
-running any `sol` command, not just before `dune build`.
+`libpq5` and `librdkafka1` are runtime dependencies of the `sol` binary itself —
+install them before running any `sol` command, not just before `dune build`.
 
 ### OCaml toolchain
 

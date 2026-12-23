@@ -15,6 +15,5 @@ WORKDIR /app
 COPY --from=build /workspace/app/demo_ts/node_modules ./node_modules
 COPY --from=build /workspace/app/demo_ts/contract ./contract
 COPY --from=build /workspace/app/demo_ts/order_svc ./order_svc
-RUN printf '#!/bin/sh\nexec node /app/contract/dist/main.js "$@"\n' > /usr/local/bin/contract && chmod +x /usr/local/bin/contract
 USER 65534
 CMD ["node", "order_svc/dist/index.js"]

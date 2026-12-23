@@ -9,4 +9,7 @@
   unix
   yojson
   base64
-  digestif))
+  digestif
+  kafka-eio-service
+  eio
+  eio_main))

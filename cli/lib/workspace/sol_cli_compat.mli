@@ -1,6 +1,7 @@
 type language =
   | Ocaml
   | Typescript
+  | Rust
 
 val all : language list
 val to_string : language -> string
