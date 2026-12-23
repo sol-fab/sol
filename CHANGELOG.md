@@ -7,6 +7,30 @@ not a full commit log — see `git log` for that.
 
 ## Unreleased
 
+- **Behavior change:** on durable AWS/GCP targets, ordinary Sol-managed application
+  values and the generated PostgreSQL DDL/DML passwords are authoritative in AWS
+  Secrets Manager or GCP Secret Manager instead of Kubernetes. Applications receive
+  provider-backed values as mounted files at `/var/run/sol/secrets` through a
+  `SecretProviderClass`; ordinary values are not mirrored into Kubernetes Secrets.
+  `Sol_runtime.secret` reads `<KEY>_FILE`, then `SOL_SECRETS_DIR/<KEY>`, then the
+  environment variable `KEY`, so existing environment-based consumers keep working.
+  Local targets, external secrets and the Kafka authority are unchanged.
+- **Behavior change:** image references use one validator,
+  `Sol_cli_image_ref.is_digest`, which enforces Docker's repository-name grammar
+  and a lowercase `sha256:<64 hex>` digest. Cloud Run now refuses short or
+  malformed digests that its earlier suffix check accepted, and release-bundle
+  image validation delegates to the same rule instead of carrying a second
+  implementation.
+- **New:** `sol-task` defines the durable task handler contract shared by the
+  local Postgres `sol-jobs` runtime (`sol-task.local`), AWS SQS + Lambda
+  (`sol-task.lambda`), and GCP Pub/Sub push + Cloud Run (`sol-task.pubsub`).
+  Tasks have a stable `task_id`, application payload and optional idempotency
+  key, and handlers return `Ack` or `Retry`; delivery is at-least-once and
+  terminal dead-lettering is provider-managed. `sol local task enqueue` inserts
+  an envelope into the local queue for development. `sol task aws` and
+  `sol task gcp` provide the experimental provider lifecycles (queue/topic,
+  handler runtime, ownership record, rollback, destroy); live qualification is
+  tracked separately from the fake-provider lifecycle tests.
 - **Behavior change:** `sol new workspace` pins the Sol framework packages in the
   generated `*.opam` to the exact revision the CLI was built from, instead of
   `github.com/sol-fab/sol.git#main`. A generated workspace is now reproducible

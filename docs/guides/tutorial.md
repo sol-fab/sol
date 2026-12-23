@@ -18,12 +18,12 @@ These primitives share a common observability layer (Loki for logs, Prometheus f
 
 The `sol` CLI scaffolds new services, manages the local development cluster, builds and deploys container images, and runs database migrations.
 
-This walkthrough uses OCaml, the deeper-supported path. `sol new svc` and
-`sol new worker` also scaffold TypeScript units with `--language typescript`, and
-the generated unit consumes the published `@sol-fab/*` packages. `sol new fn` is
-OCaml-only for now: the TypeScript `-fn` runtime contract is not implemented (the
-`-fn` row in [`framework-conventions.md`](../../internal/specs/framework-conventions.md)).
-The hand-built reference for the TypeScript path is
+This walkthrough uses OCaml, the deeper-supported path. `sol new svc`,
+`sol new worker` and `sol new fn` also scaffold TypeScript units with
+`--language typescript`, and the generated unit consumes the published
+`@sol-fab/*` packages. The TypeScript `-fn` scaffold uses `@sol-fab/fn@0.1.0`;
+the generated workspace installs and compiles against the registry. The
+hand-built reference for the TypeScript path is
 [`examples/pluto/app/demo_ts`](../../examples/pluto/app/demo_ts/README.md).
 
 ---
@@ -94,7 +94,7 @@ Once `sol local deploy` has established the cluster and you have a workspace (se
 sol local run
 ```
 
-`sol local run` discovers every service in `app/<domain>/<name>/` that has a `Dockerfile` and runs each one as a **native process** — no Docker image rebuild required. The workload's declared language (above) picks how it is built and launched: an OCaml unit is built with a single `dune build` across all of them and its compiled binary is spawned; a TypeScript unit is built with `npm run build` in its npm project and its built entry is run with `node`. Sol launches each service with its literal argv and working directory — paths with spaces or shell metacharacters need no quoting — and owns each process, so Ctrl-C or SIGTERM stops every service Sol started and leaves no descendants. If one service exits nonzero or is signalled, Sol stops the rest and exits nonzero rather than reporting a successful run. Each service's stdout and stderr is prefixed with `[domain/name]`, so you can follow several in one terminal.
+`sol local run` discovers every long-running service and worker in `app/<domain>/<name>/` that has a `Dockerfile` and runs each one as a **native process** — no Docker image rebuild required. It does not start `-fn` units: they are run-once, so invoke one explicitly with `sol local invoke <domain/name> [--event <file>]`. The invoke command supplies the file's exact bytes on stdin (or empty stdin), runs once, and passes stdout, stderr and the exit status through without adding a unit label, so its output remains scriptable. The workload's declared language (above) picks how it is built and launched: an OCaml unit is built with a single `dune build` across all of them and its compiled binary is spawned; a TypeScript unit is built with `npm run build` in its npm project and its built entry is run with `node`. Sol launches each service with its literal argv and working directory — paths with spaces or shell metacharacters need no quoting — and owns each process, so Ctrl-C or SIGTERM stops every service Sol started and leaves no descendants. If one service exits nonzero or is signalled, Sol stops the rest and exits nonzero rather than reporting a successful run. Each service's stdout and stderr is prefixed with `[domain/name]`, so you can follow several in one terminal.
 
 For local-only credentials, put values in `sol/secrets.local/<domain>/<unit>.env`. For example, `sol/secrets.local/payments/charge_svc.env` can contain `PAYMENT_API_KEY=value`. Each unit has a separate file, so two units can use the same key name with different values. Sol passes a value only to the matching unit when that key is declared under `[infra.env].secrets`; values are not shell-expanded, passed to build commands, or printed when they appear in service output. Local processes do not inherit the shell environment; Sol supplies its local development variables and the unit's declared secret values. Missing values stop local run before it builds or starts services. The scaffolded `.gitignore` and `.dockerignore` both exclude `sol/secrets.local/`; add the same entries to older workspaces before creating secret files.
 
@@ -739,7 +739,8 @@ sol new event <team>/<name>                       add a typed Kafka event
 
 sol local deploy [--scope DOMAIN[/UNIT]] [--dry-run] [--tag]  create the local cluster, build images, deploy
 sol local down                                        stop Sol's port-forwards
-sol local run [--scope DOMAIN[/UNIT]]                 run services as native processes (fast iteration)
+sol local run [--scope DOMAIN[/UNIT]]                 run services and workers as native processes
+sol local invoke DOMAIN/NAME [--event FILE]            invoke one -fn once; raw stdin, direct output
 sol local migrate                                     apply migrations against the local cluster
 sol local releases                                    list local release records
 sol local rollback RELEASE_ID                         restore a recorded local release
@@ -921,12 +922,14 @@ sol deploy prod/aws/us-east-1 \
 # → Argo CD detects the change and applies it
 ```
 
-Application secret authority is declared per unit and key in the selected target. Sol-owned
-values use that unit's `-secrets` object; external values use a namespaced ESO `ExternalSecret`
-that writes only the declared external keys to `-external-secrets`. Direct and GitOps deployments
-render the same references and never emit values or placeholder Secret objects. Direct deploy
-verifies ESO sync, materialized keys and workload readiness. GitOps relies on Argo CD and ESO to
-reconcile the emitted resources.
+Application secret authority is declared per unit and key in the selected target. On a durable
+AWS/GCP target a Sol-owned value is authoritative in the provider store and is mounted as a file
+through a `SecretProviderClass`; no Kubernetes Secret mirrors it. On a local target it stays in
+that unit's `-secrets` object. External values use a namespaced ESO `ExternalSecret` that writes
+only the declared external keys to `-external-secrets`. Direct and GitOps deployments render the
+same references and never emit values or placeholder Secret objects. Direct deploy verifies ESO
+sync, materialized keys, provider authority and workload readiness. GitOps relies on Argo CD and
+ESO to reconcile the emitted resources.
 
 Kafka credentials are resource-owned. For a managed Kafka target the deploy reads
 the password from the provider store and the broker CA from Kubernetes, then
@@ -934,8 +937,9 @@ writes `KAFKA_SASL_PASSWORD` and `KAFKA_SSL_CA_CERT` to `<target>-kafka-creds` i
 each namespace that declares a consumer; a TLS contract Job reads only those two
 keys. External Kafka keeps its ESO-delivered Secret. Database access is likewise
 deploy-delivered: `<target>-dml-creds` to a unit that declares `uses: [app_db]`
-and `<target>-ddl-creds` to the migration Job. `sol secret set` refuses the Kafka
-keys because the binding, not an operator mapping, is their single producer.
+and `<target>-ddl-creds` to the migration Job, whose generated passwords are
+authoritative in the provider store. `sol secret set` refuses the Kafka keys
+because the binding, not an operator mapping, is their single producer.
 
 The generated files contain the full manifest (Namespace, ServiceAccount, ConfigMap, Deployment/Service). If a service enables progressive delivery in `sol.toml`, Sol emits an Argo Rollouts `Rollout` instead of a Kubernetes `Deployment`. Argo CD applies these manifests with `ServerSideApply=true` and prunes resources that are removed.
 
@@ -989,6 +993,53 @@ Blue-green emits active and preview `Service` resources and disables automatic p
 See [`deployment/ci.md`](../deployment/ci.md) for the generated workflow and the identity it expects; GitOps mode uses the same workflow with `sol deploy --emit-to`.
 
 ### Provisioning a production cluster
+
+### Reviewing the transition
+
+`sol deploy` prints a transition plan before it mutates anything. The plan is computed from
+Sol's own ownership state — the current release record, the serverless inventory, the declared
+HTTP routes and triggers — not from a Terraform plan. It groups `ADD`, `UPDATE`, `DELETE` and
+`PRESERVE` for workloads, HTTP routes, the shared API gateway and scheduled triggers.
+
+Changes that remove or replace something are listed under **Destructive changes** and require
+an explicit answer:
+
+```text
+Sol deployment plan
+Target: prod/aws/us-east-1
+  ADD       1 HTTP routes
+  DELETE    1 scheduled triggers
+
+Destructive changes:
+  DELETE   scheduled trigger  cleanup_fn (0 3 * * *)
+
+Proceed with deployment? [y/N]
+```
+
+An interactive run asks for confirmation. A noninteractive deployment with destructive changes
+fails closed unless the operator passes `--yes`; additive and in-place image updates do not
+prompt. `sol plan` prints the same transition for a Kubernetes or serverless target without
+prompting or mutating anything. The plan includes the runtime identity and provider IAM
+permission changes implied by workload, route and schedule changes.
+
+To review a plan out of band:
+
+```bash
+sol plan prod/aws/us-east-1 --out plan.json
+sol deploy prod/aws/us-east-1 --plan plan.json
+```
+
+`sol deploy --plan` refuses before mutation if the transition recomputed at apply time differs
+from the saved plan, if the target differs, or if the plan was produced while ownership was
+unknown. `sol plan --out` persists mixed targets' serverless and Kubernetes components together.
+`sol deploy --plan` validates both components against current ownership state before either
+mutates. Mixed apply is not atomic: it reconciles serverless and then Kubernetes, and a runtime
+failure after the serverless component was applied is reported as a partial apply and is not
+automatically rolled back; re-run the same reviewed plan to converge.
+
+`sol destroy --apply` prints a **Destruction plan** before it removes a serverless function,
+HTTP route, gateway, scheduled trigger or released Kubernetes workload. `--apply` is the
+destructive confirmation; `sol destroy` without it remains read-only.
 
 Use `sol plan` to preview a target and `sol deploy` to reconcile its infrastructure, authorization and workloads. `sol deploy` consumes pre-built images; pass immutable image refs for workloads that do not already have a recorded image. Sol keeps separate durable cloud and platform Terraform states and observes readiness before reporting success.
 

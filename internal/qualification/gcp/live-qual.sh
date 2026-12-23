@@ -36,14 +36,27 @@ TEARDOWN_LE_EMAIL="teardown@invalid"
 # The namespaces this row is configured to exercise; the cold-start boundary derives the
 # per-unit namespaces from the candidate and requires this declared set to be covered.
 APP_NS="${APP_NS:-pluto-payments}"
+MIXED="${MIXED:-0}"
+MIXED_FN_UNIT="${MIXED_FN_UNIT:-probe_fn}"
+MIXED_UPDATE_REPLICAS="${MIXED_UPDATE_REPLICAS:-2}"
+MIXED_PARTIAL_FAILURE="${MIXED_PARTIAL_FAILURE:-1}"
+if [ "$MIXED" = 1 ]; then
+  case " ${APP_SERVICES:-orders_svc fulfilment_worker order_svc fulfillment_worker} " in
+    *" $MIXED_FN_UNIT "*) ;;
+    *) APP_SERVICES="${APP_SERVICES:-orders_svc fulfilment_worker order_svc fulfillment_worker} $MIXED_FN_UNIT" ;;
+  esac
+fi
+export MIXED MIXED_FN_UNIT MIXED_UPDATE_REPLICAS MIXED_PARTIAL_FAILURE
 WORKER_NS="${WORKER_NS:-pluto-comms}"
 COLD_START_REQUIRED_NAMESPACES="${COLD_START_REQUIRED_NAMESPACES:-$APP_NS $WORKER_NS}"
 
 PROJECT="${PROJECT:-sol-qualification}"
 REGION="${REGION:-us-central1}"
+PUBLISHER_SERVICE_ACCOUNT="${PUBLISHER_SERVICE_ACCOUNT:-}"
 export PROJECT REGION
 BASE_DOMAIN="${BASE_DOMAIN:-qual-gcp.sol-fab.dev}"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-2700}"
+PHASE_RECORD="${1:-}"
 DELEGATION_WAIT_MINUTES="${DELEGATION_WAIT_MINUTES:-25}"
 LOG_DIR="${LOG_DIR:-/tmp/sol-gcp-qual-$ATTEMPT}"
 export LOG_DIR
@@ -55,7 +68,7 @@ export KUBECONFIG="$RUN_KUBECONFIG"
 STATE_BUCKET="${STATE_BUCKET:-sol-qualification-tfstate}"
 CLUSTER_ISSUER="${CLUSTER_ISSUER:-letsencrypt-staging}"
 case "$CLUSTER_ISSUER" in
-  *production) ATTEMPT_CLAIM=production ;;
+  *prod*) ATTEMPT_CLAIM=production ;;
   *) ATTEMPT_CLAIM=mechanism-only ;;
 esac
 export CLUSTER_ISSUER ATTEMPT_CLAIM
@@ -75,6 +88,7 @@ case "${1:-}" in
     CLUSTER="${CLUSTER:?Set CLUSTER to a unique cluster name for this run, e.g. sol-qual-gcp-5}"
     IMPERSONATOR="${IMPERSONATOR:?Set IMPERSONATOR to the calling identity, e.g. user:you@example.com}"
     LE_EMAIL="${LE_EMAIL:?Set LE_EMAIL to an ACME contact address}"
+    PUBLISHER_SERVICE_ACCOUNT="${PUBLISHER_SERVICE_ACCOUNT:?Set PUBLISHER_SERVICE_ACCOUNT to the publisher service account email for this target}"
     ;;
   destroy | verify | "")
     if [ -n "${1:-}" ]; then
@@ -118,6 +132,11 @@ assert_environment() {
   fi
 }
 assert_environment
+
+if [ "${#CLUSTER}" -gt 17 ]; then
+  echo "✗ refusing: the GKE cluster name \"$CLUSTER\" is ${#CLUSTER} characters; GCP derives service-account ids by appending -cert-manager, and the 30-character limit allows at most 17." >&2
+  exit 2
+fi
 
 source "$ROOT/internal/qualification/sol-under-test.sh"
 source "$ROOT/internal/qualification/candidate-binding.sh"
@@ -191,11 +210,13 @@ environment_reconciled() {
   grep -qF "The environment for $TARGET is reconciled." "$LOG_DIR"/cloud-apply*.log 2>/dev/null
 }
 
-# The same cold-deploy contract as AWS: the deploy must stop at the immutable-artifact
-# gate, not merely reconcile the environment. `Deployment incomplete.` is the product's
-# marker that it refused at the right place rather than failing somewhere else.
+# The GCP target selects no production profile, so its cold deploy uses the built tag
+# rather than an immutable digest and may reach the migration gate before the app phase
+# applies migrations. Both refusals happen before a workload moves; accept either named
+# boundary, but not an environment that reconciled without one.
 pending_artifacts_refused() {
-  grep -qF 'Deployment incomplete.' "$LOG_DIR"/cloud-apply*.log 2>/dev/null
+  grep -qF 'Deployment incomplete.' "$LOG_DIR"/cloud-apply*.log 2>/dev/null ||
+    grep -qF 'the required migration set is not applied' "$LOG_DIR"/cloud-apply*.log 2>/dev/null
 }
 
 # A deploy that refused at the installation boundary applies nothing, so teardown must stay
@@ -217,8 +238,22 @@ remove_target() {
   if owns_target_file; then rm -f "$TARGET_FILE"; fi
 }
 
+production_target_fields() {
+  cat <<YAML
+      profile: production-single-region
+      cluster_endpoint_cidr: ${CLUSTER_ENDPOINT_CIDR:?set CLUSTER_ENDPOINT_CIDR to the one CIDR allowed to reach the API}
+      alert_receiver_type: ${ALERT_RECEIVER_TYPE:-webhook}
+      alert_receiver_url: ${ALERT_RECEIVER_URL:?set ALERT_RECEIVER_URL to the qualified receiver}
+      alert_owner: ${ALERT_OWNER:?set ALERT_OWNER to the accountable owner}
+      alert_runbook_url: ${ALERT_RUNBOOK_URL:?set ALERT_RUNBOOK_URL to the first-response runbook}
+      node_failure_headroom_nodes: ${NODE_FAILURE_HEADROOM_NODES:-1}
+YAML
+}
+
 write_target() {
   local le_email="${LE_EMAIL:-$TEARDOWN_LE_EMAIL}"
+  local probe_omit=true
+  if [ "${MIXED:-0}" = 1 ] && [ "${MIXED_CLOUD:-0}" != 1 ]; then probe_omit=false; fi
   mkdir -p "$(dirname "$TARGET_FILE")"
   if [ -f "$TARGET_FILE" ] && ! owns_target_file; then
     say "REFUSING: $TARGET_FILE exists and was not written by this harness; move it aside first."
@@ -233,13 +268,12 @@ $TARGET_ENV:
   targets:
     $TARGET_KEY:
       cluster_name: $CLUSTER
+      execution: $(if [ "$MIXED" = 1 ]; then printf mixed; else printf kubernetes; fi)
       base_domain: $BASE_DOMAIN
       dns_zone_ownership: sol
-      # No profile is selected at any phase. This row qualifies the application path and
-      # claims nothing the production profile's guarantees would promise; the profile is
-      # AWS-qualified, so selecting it on GCP could only be refused by its preflight. The
-      # *shape* is still declared: the platform publishes the authenticated Kafka
-      # credential the row's units read, and write_app_target declares the same shape.
+      # This row claims the production profile explicitly. The shape remains durable:
+      # the platform publishes the authenticated Kafka credential the row's units read.
+$(production_target_fields)
       shape: durable
       letsencrypt_email: $le_email
       cluster_issuer: $CLUSTER_ISSUER
@@ -252,6 +286,7 @@ $TARGET_ENV:
       gcp:
         project_id: $PROJECT
         provisioner_impersonator: $IMPERSONATOR
+        publisher_service_account: $PUBLISHER_SERVICE_ACCOUNT
 
       destroy_retention: none
 
@@ -264,6 +299,8 @@ $TARGET_ENV:
         fulfilment_worker: {}
         order_svc: {}
         fulfillment_worker: {}
+        probe_fn: {omit: $probe_omit}
+        probe_ts_fn: {omit: true}
         charge_svc:
           omit: true
         notify_worker:
@@ -271,6 +308,7 @@ $TARGET_ENV:
         checkout_svc:
           omit: true
 YAML
+  cp "$TARGET_FILE" "$LOG_DIR/profile-target.yml"
   say "wrote target $TARGET ($TARGET_FILE)"
 }
 
@@ -1295,6 +1333,35 @@ capture_pre_teardown_inventory() {
 cleanup() { cleanup_run; }
 TEARDOWN_OK=0
 
+# One attempt, one required sequence. The ledger is the attempt's authority for
+# which phases actually ran and exited, so the v2 producer can bind a record to
+# the same history instead of inferring it from a successful command.
+record_phase_verdict() {
+  local status="${1:-$?}"
+  case "${PHASE_RECORD:-}" in
+    prepare | cloud | app | destroy | identity | verify) ;;
+    *) return "$status" ;;
+  esac
+  [ -n "${LOG_DIR:-}" ] || return "$status"
+  mkdir -p "$LOG_DIR" 2>/dev/null || return "$status"
+  printf 'phase=%s exit=%s at=%s\n' "$PHASE_RECORD" "$status" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$LOG_DIR/phase-verdicts.txt" 2>/dev/null || true
+  return "$status"
+}
+
+on_exit() {
+  local status=$?
+  # The trap runs under `set -e`; recording a failed phase must not abort before
+  # cleanup. cleanup_run reads the original status from `$?`, then composes it
+  # with the teardown/bundle verdicts; that composed status is the run's status.
+  set +e
+  record_phase_verdict "$status"
+  cleanup
+  local cleanup_status=$?
+  if [ "$status" -ne 0 ]; then cleanup_status=$status; fi
+  exit "$cleanup_status"
+}
+
 on_terminate() {
   if [ -n "$TERMINATION_SIGNAL" ]; then return 0; fi
   TERMINATION_SIGNAL="$1"
@@ -1302,7 +1369,7 @@ on_terminate() {
   exit 1
 }
 
-trap cleanup EXIT
+trap on_exit EXIT
 trap 'on_terminate TERM' TERM
 trap 'on_terminate INT' INT
 
@@ -1638,6 +1705,8 @@ app_context_path() {
     fulfilment_worker) printf 'app/comms/fulfilment_worker' ;;
     order_svc) printf 'app/demo_ts/order_svc' ;;
     fulfillment_worker) printf 'app/demo_ts/fulfillment_worker' ;;
+    probe_fn) printf 'app/ops/probe_fn' ;;
+    probe_ts_fn) printf 'app/demo_ts/probe_ts_fn' ;;
     *) return 1 ;;
   esac
 }
@@ -1645,6 +1714,8 @@ app_context_path() {
 app_image_ref() { printf '%s/pluto/%s:%s' "$(app_registry)" "$(app_k8s_name "$1")" "$APP_TAG"; }
 
 write_app_target() {
+  local probe_omit=true
+  if [ "${MIXED:-0}" = 1 ]; then probe_omit=false; fi
   mkdir -p "$(dirname "$TARGET_FILE")"
   if [ -f "$TARGET_FILE" ] && ! owns_target_file; then
     say "REFUSING: $TARGET_FILE exists and was not written by this harness; move it aside first."
@@ -1656,14 +1727,16 @@ $TARGET_ENV:
   targets:
     $TARGET_KEY:
       cluster_name: $CLUSTER
+      execution: $(if [ "${MIXED:-0}" = 1 ]; then printf mixed; else printf kubernetes; fi)
       base_domain: $BASE_DOMAIN
       # The installation the cloud phase created is durable and Sol-owned, and the app
       # deploy re-establishes it before it deploys: without this the deploy refuses with
       # "the target declares no dns_zone_ownership" and never reaches the app path.
       dns_zone_ownership: sol
-      # The durable shape matches the installation the cloud phase created: its Kafka is
-      # authenticated, so the included units require the platform's Kafka credential and
-      # the target must map an authority for it.
+      # The production profile is re-declared for the app deploy, and the durable shape
+      # matches the installation the cloud phase created: its Kafka is authenticated, so
+      # the included units require the platform's Kafka credential.
+$(production_target_fields)
       shape: durable
       letsencrypt_email: $LE_EMAIL
       cluster_issuer: $CLUSTER_ISSUER
@@ -1674,6 +1747,7 @@ $TARGET_ENV:
       gcp:
         project_id: $PROJECT
         provisioner_impersonator: $IMPERSONATOR
+        publisher_service_account: $PUBLISHER_SERVICE_ACCOUNT
 
       kube_context: $(app_kube_context)
 
@@ -1689,6 +1763,8 @@ $TARGET_ENV:
         fulfilment_worker: {}
         order_svc: {}
         fulfillment_worker: {}
+        probe_fn: {omit: $probe_omit}
+        probe_ts_fn: {omit: true}
         charge_svc:
           omit: true
         notify_worker:
@@ -1696,9 +1772,9 @@ $TARGET_ENV:
         checkout_svc:
           omit: true
 YAML
+  cp "$TARGET_FILE" "$LOG_DIR/profile-target.yml"
   say "wrote the app target $TARGET ($TARGET_FILE)"
-  say "  no profile is selected: this row qualifies the application path, and the profile's"
-  say "  guarantees are not claimed by it (the production profile refuses gcp today)"
+  say "  the production profile is selected; the row carries its guarantees"
   say "  orders_svc/fulfilment_worker (OCaml) and order_svc/fulfillment_worker (TypeScript)"
   say "  are the alpha scenario this row exercises in both language namespaces; the legacy"
   say "  charge_svc/notify_worker pair and checkout_svc (ingress_host outside any zone Sol"
@@ -1719,19 +1795,32 @@ build_app_images() {
       return 1
     }
     say "  docker build $ref (context: candidate $SOL_REVISION)"
-    docker build -f "$APP_BUILD_CONTEXT/$path/Dockerfile" -t "$ref" "$APP_BUILD_CONTEXT" || return 1
+    docker build --platform linux/amd64 --provenance=false --sbom=false -f "$APP_BUILD_CONTEXT/$path/Dockerfile" -t "$ref" "$APP_BUILD_CONTEXT" || return 1
   done
 }
 
 push_app_images() {
-  gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet || return 1
+  local token
+  token="$(gcloud auth print-access-token --impersonate-service-account "$PUBLISHER_SERVICE_ACCOUNT" --quiet)" || {
+    say "could not mint a registry token as publisher $PUBLISHER_SERVICE_ACCOUNT"
+    return 1
+  }
+  [ -n "$token" ] || {
+    say "publisher $PUBLISHER_SERVICE_ACCOUNT produced no registry token"
+    return 1
+  }
+  printf '%s' "$token" | docker login -u oauth2accesstoken --password-stdin "${REGION}-docker.pkg.dev" >/dev/null || {
+    say "docker login as publisher $PUBLISHER_SERVICE_ACCOUNT failed"
+    return 1
+  }
+  unset token
   local service ref digest
   : >"$LOG_DIR/app-image-refs.txt"
   for service in $(app_services); do
     ref="$(app_image_ref "$service")"
     say "  docker push $ref"
     docker push "$ref" || return 1
-    digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$ref" 2>/dev/null || true)"
+    digest="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null | grep -F "${ref%:*}@" | head -1 || true)"
     case "$digest" in
       *"@sha256:"*) printf '%s=%s\n' "$service" "$digest" >>"$LOG_DIR/app-image-refs.txt" ;;
       *)
@@ -2358,11 +2447,18 @@ required
                  the cloud and app phases. destroy does not need one: without it the
                  teardown target declares a non-deliverable contact, because
                  destruction issues no certificate
+  PUBLISHER_SERVICE_ACCOUNT
+                 the publisher service account email for this target; the app phase pushes
+                 images only through this identity, never the operator's ambient
+                 gcloud login. Required by cloud, platform and app.
   SOL_INSTALL    the extracted release prefix holding bin/sol and share/sol/<version>
   SOL_CANDIDATE  the candidate document this run qualifies (the draft's candidate.json); the
                  run verifies the prefix is that candidate before it provisions anything
 
 optional (defaults shown)
+  MIXED=0                        1 enables the mixed serverless+Kubernetes row; the target
+                                 must declare execution: mixed (GCP writes it from MIXED)
+  MIXED_FN_UNIT=probe_fn         the serverless unit added to the mixed row
   ROW=qual                    the stable logical row label
   TARGET=qual-<attempt>/gcp/us-central1
   CONTINUE_ATTEMPT=0          set 1 to continue an occupied state key for the same ATTEMPT

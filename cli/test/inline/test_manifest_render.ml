@@ -149,8 +149,10 @@ let svc_spec : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = None
+  ; schedule_timezone = None
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; replicas = 2
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -192,6 +194,7 @@ let worker_spec : Sol_cli_deployment_plan.service_spec =
   ; primitive = Sol_cli_deployment_plan.Worker
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; source_dir = "app/comms/notify_worker"
   ; image = "sol-registry:5000/myapp/notify-worker:abc123"
   ; config = []
@@ -200,6 +203,7 @@ let worker_spec : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = None
+  ; schedule_timezone = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -233,8 +237,10 @@ let fn_spec : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = Some "0 9 * * 1"
+  ; schedule_timezone = None
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -438,6 +444,13 @@ let fn_call : Sol_cli_deployment_plan.service_call =
   }
 ;;
 
+let test_fn_schedule_timezone_renders () =
+  let fn = { fn_spec with schedule_timezone = Some "America/Denver" } in
+  let _ns, yaml = render_spec_ok fn in
+  let cronjob = extract_kind_block yaml "kind: CronJob" in
+  assert_contains "fn schedule timezone" cronjob "timeZone: \"America/Denver\""
+;;
+
 let test_fn_calls_render_a_projected_identity () =
   let fn = { fn_spec with calls = [ fn_call ] } in
   let _ns, yaml = render_spec_ok fn in
@@ -508,16 +521,25 @@ let test_svc_sol_env_configmap_target_overrides_config () =
   assert_absent "svc SOL_ENV user value" cm_block "user-value"
 ;;
 
+let identity_entries expected =
+  Sol_cli_manifest.observability_identity
+  |> List.filter_map (fun (label, variable) ->
+    Option.map
+      (fun value -> Printf.sprintf "%s: \"%s\"" variable value)
+      (List.assoc_opt label expected))
+;;
+
 let test_svc_identity_configmap_carries_the_taxonomy () =
   let _ns, workload = render_spec_ok ~env:"prod" svc_spec in
   let cm_block = extract_kind_block workload "kind: ConfigMap" in
-  [ "SOL_WORKSPACE: \"myapp\""
-  ; "SOL_ENV: \"prod\""
-  ; "SOL_DOMAIN: \"payments\""
-  ; "SOL_SERVICE: \"charge-svc\""
-  ; "SOL_PRIMITIVE: \"svc\""
-  ; Printf.sprintf "SOL_RELEASE: \"%s\"" (Sol_cli_release_id.to_string release_id_of_test)
-  ]
+  identity_entries
+    [ "workspace", "myapp"
+    ; "env", "prod"
+    ; "domain", "payments"
+    ; "service", "charge-svc"
+    ; "primitive", "svc"
+    ; "release", Sol_cli_release_id.to_string release_id_of_test
+    ]
   |> List.iter (fun entry -> assert_contains "svc identity config" cm_block entry)
 ;;
 
@@ -535,28 +557,28 @@ let test_svc_identity_cannot_be_shadowed_by_declared_config () =
 let test_worker_identity_configmap_carries_the_taxonomy () =
   let _ns, workload = render_spec_ok ~env:"staging" worker_spec in
   let cm_block = extract_kind_block workload "kind: ConfigMap" in
-  [ "SOL_WORKSPACE: \"myapp\""
-  ; "SOL_ENV: \"staging\""
-  ; "SOL_DOMAIN: \"comms\""
-  ; "SOL_SERVICE: \"notify-worker\""
-  ; "SOL_PRIMITIVE: \"worker\""
-  ; Printf.sprintf "SOL_RELEASE: \"%s\"" (Sol_cli_release_id.to_string release_id_of_test)
-  ]
+  identity_entries
+    [ "workspace", "myapp"
+    ; "env", "staging"
+    ; "domain", "comms"
+    ; "service", "notify-worker"
+    ; "primitive", "worker"
+    ; "release", Sol_cli_release_id.to_string release_id_of_test
+    ]
   |> List.iter (fun entry -> assert_contains "worker identity config" cm_block entry)
 ;;
 
 let test_fn_identity_configmap_carries_the_taxonomy () =
   let _ns, workload = render_spec_ok ~env:"dev" fn_spec in
   let cm_block = extract_kind_block workload "kind: ConfigMap" in
-  [ "SOL_WORKSPACE: \"myapp\""
-  ; "SOL_ENV: \"dev\""
-  ; "SOL_DOMAIN: \"billing\""
-  ; Printf.sprintf
-      "SOL_SERVICE: \"%s\""
-      (Sol_cli_kubernetes_name.k8s_name_to_string fn_spec.k8s_name)
-  ; "SOL_PRIMITIVE: \"fn\""
-  ; Printf.sprintf "SOL_RELEASE: \"%s\"" (Sol_cli_release_id.to_string release_id_of_test)
-  ]
+  identity_entries
+    [ "workspace", "myapp"
+    ; "env", "dev"
+    ; "domain", "billing"
+    ; "service", Sol_cli_kubernetes_name.k8s_name_to_string fn_spec.k8s_name
+    ; "primitive", "fn"
+    ; "release", Sol_cli_release_id.to_string release_id_of_test
+    ]
   |> List.iter (fun entry -> assert_contains "fn identity config" cm_block entry)
 ;;
 
@@ -1903,6 +1925,9 @@ let test_live_backend_no_user_secrets_always_succeeds () =
 
 let assert_k8s_invariants label yaml =
   assert_contains (label ^ ": runAsNonRoot") yaml "runAsNonRoot: true";
+  assert_contains (label ^ ": runAsUser") yaml "runAsUser: 65534";
+  assert_contains (label ^ ": runAsGroup") yaml "runAsGroup: 65534";
+  assert_contains (label ^ ": seccompProfile") yaml "seccompProfile";
   assert_contains
     (label ^ ": allowPrivilegeEscalation")
     yaml
@@ -2559,7 +2584,13 @@ let test_local_executor_renders_unverified_jwt_opt_in () =
   check_bool
     "local render carries SOL_ALLOW_UNVERIFIED_JWT=1"
     true
-    (Sol_cli_string.contains ~needle:"SOL_ALLOW_UNVERIFIED_JWT: \"1\"" workload)
+    (Sol_cli_string.contains ~needle:"SOL_ALLOW_UNVERIFIED_JWT: \"1\"" workload);
+  check_bool
+    "local render supplies a local workload issuer"
+    true
+    (Sol_cli_string.contains
+       ~needle:"SOL_TRUSTED_WORKLOAD_ISSUER: \"https://local.sol.invalid\""
+       workload)
 ;;
 
 let test_sol_toml_cannot_set_unverified_jwt_opt_in () =
@@ -2784,6 +2815,7 @@ let test_contract_job_manifest () =
     |> render_doc
   in
   assert_contains "contract Job kind" doc "kind: Job";
+  assert_k8s_invariants "contract Job" doc;
   assert_contains "contract Job name" doc "name: sol-contract-1";
   assert_contains "contract Job namespace" doc "namespace: myapp-payments";
   assert_contains "contract Job image" doc "sol-registry:5000/myapp/charge-svc:abc123";
@@ -2798,7 +2830,13 @@ let test_contract_job_manifest () =
     doc
     "mountPath: /etc/sol/contract";
   assert_contains "contract Job does not retry" doc "backoffLimit: 0";
+  assert_contains "contract Job has a bounded run" doc "activeDeadlineSeconds: 300";
+  assert_contains "contract Job has a cleanup backstop" doc "ttlSecondsAfterFinished: 600";
   assert_contains "contract Job never restarts" doc "restartPolicy: Never";
+  assert_contains
+    "contract Job mounts no unused service-account token"
+    doc
+    "automountServiceAccountToken: false";
   assert_contains "contract Job env names the registry" doc "name: SCHEMA_REGISTRY_URL";
   assert_contains
     "contract Job reaches the private registry in-cluster"
@@ -2867,30 +2905,31 @@ let test_contract_scope_rule () =
   let undeclared = { svc_spec with language = None } in
   let targets kafka services = Sol_cli_contract.reconciliation_targets ~kafka services in
   let expected =
-    Windtrap.list (Windtrap.pair Windtrap.string (Windtrap.option Windtrap.string))
+    Windtrap.list
+      (Windtrap.triple Windtrap.string (Windtrap.option Windtrap.string) Windtrap.bool)
   in
   let plaintext = Sol_cli_resource_binding.Local_kafka "events" in
   Windtrap.equal
     expected
     ~msg:"a TypeScript-only scope reconciles once"
-    [ "myapp-comms", None ]
+    [ "myapp-comms", None, false ]
     (targets plaintext [ ts_spec ]);
   Windtrap.equal
     expected
     ~msg:"a mixed-language scope still reconciles once"
-    [ "myapp-comms", None ]
+    [ "myapp-comms", None, false ]
     (targets plaintext [ ts_spec; ocaml_spec ]);
   Windtrap.equal
     expected
     ~msg:"units sharing a language reconcile once"
-    [ "myapp-payments", None ]
+    [ "myapp-payments", None, false ]
     (targets
        plaintext
        [ ocaml_spec; { ocaml_spec with image = "sol-registry:5000/myapp/other:abc123" } ]);
   Windtrap.equal
     expected
     ~msg:"an undeclared language still reconciles once"
-    [ "myapp-payments", None ]
+    [ "myapp-payments", None, false ]
     (targets plaintext [ undeclared ]);
   (* A managed Kafka consumer's contract Job must read the target-scoped delivered
      Secret, never the shared platform Secret. *)
@@ -2911,14 +2950,47 @@ let test_contract_scope_rule () =
   let managed = Sol_cli_resource_binding.Managed_kafka "events" in
   Windtrap.equal
     expected
+    ~msg:"a managed target with no consumer needs no Kafka delivery"
+    [ "myapp-comms", None, false ]
+    (targets managed [ ts_spec ]);
+  Windtrap.equal
+    expected
     ~msg:"the TLS contract Job reads a consumer's delivered Kafka Secret"
-    [ "myapp-comms", Some "prod-aws-us-east-1-kafka-creds" ]
+    [ "myapp-comms", Some "prod-aws-us-east-1-kafka-creds", true ]
     (targets managed [ kafka_consumer ]);
   Windtrap.equal
     expected
     ~msg:"a consumer that is not first still supplies the delivered Secret"
-    [ "myapp-comms", Some "prod-aws-us-east-1-kafka-creds" ]
-    (targets managed [ ts_spec; kafka_consumer ])
+    [ "myapp-comms", Some "prod-aws-us-east-1-kafka-creds", true ]
+    (targets managed [ ts_spec; kafka_consumer ]);
+  let consumer_without_delivery =
+    { ts_spec with
+      consumes_kafka = true
+    ; config = Sol_cli_manifest.production_kafka_config
+    ; secret_sources = []
+    }
+  in
+  Windtrap.equal
+    expected
+    ~msg:"a consumer with no delivered Secret is still distinguishable from no consumer"
+    [ "myapp-comms", None, true ]
+    (targets managed [ consumer_without_delivery ]);
+  let ocaml_consumer =
+    { ocaml_spec with
+      consumes_kafka = true
+    ; config = Sol_cli_manifest.production_kafka_config
+    ; secret_sources =
+        [ ( "KAFKA_SASL_PASSWORD"
+          , Sol_cli_secret_source.Target_kafka
+              { secret = "prod-aws-us-east-1-kafka-creds" } )
+        ]
+    }
+  in
+  Windtrap.equal
+    expected
+    ~msg:"the single target uses the namespace that has the delivered Secret"
+    [ "myapp-payments", Some "prod-aws-us-east-1-kafka-creds", true ]
+    (targets managed [ ts_spec; ocaml_consumer ])
 ;;
 
 let%test
@@ -3448,6 +3520,35 @@ let%test "contract reconciliation: the contract Job runs the Sol-owned runner" =
   test_contract_job_manifest ()
 ;;
 
+let%test "migration Job: the DDL runner uses the batch non-root posture" =
+  let doc =
+    Sol_cli_manifest.migration_job_doc
+      ~name:"sol-migrate-1"
+      ~namespace:"myapp-payments"
+      ~image:("ghcr.io/example/sol-migration-runner@sha256:" ^ String.make 64 'a')
+      ~args:[ "apply" ]
+      ~configmap_name:"migrations"
+      ~ddl_creds_name:"payments-ddl-creds"
+      ()
+    |> render_doc
+  in
+  let () =
+    assert_contains "migration Job kind" doc "kind: Job";
+    assert_k8s_invariants "migration Job" doc;
+    assert_contains "migration Job has writable scratch" doc "mountPath: /tmp";
+    assert_contains "migration Job has a bounded run" doc "activeDeadlineSeconds: 300";
+    assert_contains
+      "migration Job has a cleanup backstop"
+      doc
+      "ttlSecondsAfterFinished: 600";
+    assert_contains
+      "migration Job mounts no unused service-account token"
+      doc
+      "automountServiceAccountToken: false"
+  in
+  ()
+;;
+
 let%test "contract reconciliation: one Sol-owned Job per target, not per language" =
   test_contract_scope_rule ()
 ;;
@@ -3610,4 +3711,140 @@ let%test "bundle: the ExternalSecret is a prerequisite, not part of the workload
       "the Deployment is not applied with the prerequisites"
       bundle.prerequisites_yaml
       "kind: Deployment"
+;;
+
+let%test "fn schedule timezone renders" = test_fn_schedule_timezone_renders ()
+
+(* Provider-backed application values are mounted files. The projection is a
+   SecretProviderClass prerequisite, and the workload must not reference a Kubernetes
+   Secret for them: mirroring an ordinary value back into the cluster is the mechanism
+   the provider authority replaces. *)
+let provider_secret ?(provider = Sol_cli_provider_secret.Aws) key =
+  let scope =
+    match provider with
+    | Sol_cli_provider_secret.Aws ->
+      Sol_cli_provider_secret.scope
+        ~provider
+        ~environment:"dev"
+        ~target:"dev-aws-us-east-1"
+        ~project:None
+        ~region:(Some "us-east-1")
+    | Sol_cli_provider_secret.Gcp ->
+      Sol_cli_provider_secret.scope
+        ~provider
+        ~environment:"dev"
+        ~target:"dev-gcp-us-central1"
+        ~project:(Some "example-project")
+        ~region:None
+  in
+  match scope with
+  | Error message -> Windtrap.fail message
+  | Ok scope ->
+    (match
+       Sol_cli_provider_secret.application
+         ~scope
+         ~domain:"payments"
+         ~unit:"charge-svc"
+         ~key
+     with
+     | Error message -> Windtrap.fail message
+     | Ok secret -> secret)
+;;
+
+let provider_spec ?(provider = Sol_cli_provider_secret.Aws) () =
+  let secret = provider_secret ~provider "API_KEY" in
+  { svc_spec with
+    secrets = [ "API_KEY", "" ]
+  ; secret_sources = [ "API_KEY", Sol_cli_manifest.Provider { secret } ]
+  }
+;;
+
+let render_bundle spec =
+  match
+    Sol_cli_deployment_render.render_spec
+      ~workspace:"myapp"
+      ~release_id:release_id_of_test
+      spec
+  with
+  | Error message -> Windtrap.fail ("render_spec failed: " ^ message)
+  | Ok bundle -> bundle
+;;
+
+let%test "provider-backed application values are mounted, never a Kubernetes Secret" =
+  let bundle = render_bundle (provider_spec ()) in
+  let prerequisites = bundle.Sol_cli_manifest.prerequisites_yaml in
+  let workload = bundle.Sol_cli_manifest.workload_yaml in
+  let all = prerequisites ^ workload in
+  assert_contains
+    "the projection is a prerequisite"
+    prerequisites
+    "kind: SecretProviderClass";
+  assert_contains "the AWS provider is named" prerequisites "provider: aws";
+  assert_contains
+    "the object is the per-unit provider secret"
+    prerequisites
+    "objectName: sol/dev/dev-aws-us-east-1/units/payments/charge-svc/API_KEY";
+  assert_contains "the file is named for the key" prerequisites "objectAlias: API_KEY";
+  assert_contains
+    "the pod's own identity is used, not a node role"
+    prerequisites
+    "usePodIdentity: \"true\"";
+  assert_absent "ordinary values are not mirrored" prerequisites "secretObjects";
+  assert_contains
+    "the pod mounts the CSI volume"
+    workload
+    "secretProviderClass: charge-svc-provider-secrets";
+  assert_contains
+    "the pod mounts a CSI driver"
+    workload
+    "driver: secrets-store.csi.k8s.io";
+  assert_contains "the key has the file contract" workload "name: API_KEY_FILE";
+  assert_contains "the directory is declared" workload "name: SOL_SECRETS_DIR";
+  assert_absent "no env value carries the secret" workload "secretKeyRef";
+  assert_absent "no unit Secret is projected" workload "kind: Secret";
+  assert_contains "the workload still renders" workload "kind: Deployment";
+  assert_contains "the plan carries no value" all "objectAlias: API_KEY"
+;;
+
+let%test "GKE projects the versioned resource name without a Kubernetes mirror" =
+  let bundle = render_bundle (provider_spec ~provider:Sol_cli_provider_secret.Gcp ()) in
+  let prerequisites = bundle.Sol_cli_manifest.prerequisites_yaml in
+  assert_contains "the GKE provider is named" prerequisites "provider: gke";
+  assert_contains
+    "the versioned resource name is the projection reference"
+    prerequisites
+    "resourceName: \
+     projects/example-project/secrets/sol-dev-dev-gcp-us-central1-units-payments-charge-svc-API_KEY/versions/latest";
+  assert_contains "the mount path is the key" prerequisites "path: API_KEY";
+  assert_absent "the GKE add-on cannot sync to Secrets" prerequisites "secretObjects"
+;;
+
+let%test "a non-provider Sol-managed key keeps the environment contract" =
+  let spec =
+    { svc_spec with
+      secrets = [ "API_KEY", "" ]
+    ; secret_sources = [ "API_KEY", Sol_cli_manifest.Sol_managed ]
+    }
+  in
+  let workload = (render_bundle spec).Sol_cli_manifest.workload_yaml in
+  assert_contains "the Kubernetes Secret is read" workload "secretKeyRef";
+  assert_contains "the unit Secret is named" workload "charge-svc-secrets";
+  assert_absent "no provider projection is added" workload "SecretProviderClass"
+;;
+
+let%test "a scheduled provider-backed consumer mounts the same files" =
+  let secret = provider_secret "API_KEY" in
+  let spec =
+    { fn_spec with
+      secrets = [ "API_KEY", "" ]
+    ; secret_sources = [ "API_KEY", Sol_cli_manifest.Provider { secret } ]
+    }
+  in
+  let workload = (render_bundle spec).Sol_cli_manifest.workload_yaml in
+  assert_contains "the CronJob mounts the file" workload "name: API_KEY_FILE";
+  assert_contains
+    "the CronJob names the provider class"
+    workload
+    "secretProviderClass: invoice-fn-provider-secrets";
+  assert_absent "the CronJob does not read a mirrored Secret" workload "secretKeyRef"
 ;;

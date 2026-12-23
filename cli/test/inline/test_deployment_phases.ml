@@ -62,8 +62,10 @@ let svc_spec : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = None
+  ; schedule_timezone = None
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -89,6 +91,7 @@ let worker_spec : Sol_cli_deployment_plan.service_spec =
   ; k8s_name = k8s_name "notify-worker"
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; namespace = namespace ~workspace:"myapp" ~domain:"comms"
   ; primitive = Sol_cli_deployment_plan.Worker
   ; source_dir = "app/comms/notify_worker"
@@ -99,6 +102,7 @@ let worker_spec : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = None
+  ; schedule_timezone = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -132,8 +136,10 @@ let fn_spec : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = Some "0 9 * * 1"
+  ; schedule_timezone = None
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -1567,6 +1573,17 @@ let test_database_setup_renders_the_fail_closed_job () =
     ~msg:"the setup pod does not mount a service-account token"
     true
     (setup_mentions "automountServiceAccountToken: false" text);
+  List.iter
+    (fun (needle, message) ->
+       Windtrap.equal Windtrap.bool ~msg:message true (setup_mentions needle text))
+    [ "runAsNonRoot: true", "the setup Job is non-root"
+    ; "runAsUser: 65534", "the setup Job runs as the unprivileged uid"
+    ; "runAsGroup: 65534", "the setup Job runs as the unprivileged gid"
+    ; "seccompProfile", "the setup Job selects a seccomp profile"
+    ; "allowPrivilegeEscalation: false", "the setup Job cannot escalate privileges"
+    ; "readOnlyRootFilesystem: true", "the setup Job has a read-only root filesystem"
+    ; "mountPath: /tmp", "the setup Job still has writable scratch space"
+    ];
   (* The crash backstop, and the guarantee carried by the script rather than the
      invocation. *)
   Windtrap.equal
@@ -1916,6 +1933,46 @@ let setup_output_secret ~ddl_password =
          "postgresql://postgres:masterpw@db.internal:5432/app")
 ;;
 
+let local_config : Sol_cli_config.t =
+  let target =
+    { Sol_cli_config.name = "local"
+    ; env = "local"
+    ; provider = Sol_cli_provider.Aws
+    ; region = "us-east-1"
+    ; registry = None
+    ; base_domain = None
+    ; cluster_issuer = None
+    ; letsencrypt_email = None
+    ; cluster_name = None
+    ; kube_context = None
+    ; kubeconfig = None
+    ; terraform_var_file = None
+    ; observability_backend = None
+    ; observability_logs_url = None
+    ; observability_logs_username = None
+    ; observability_logs_password_env = None
+    ; observability_metrics_url = None
+    ; observability_metrics_username = None
+    ; observability_metrics_password_env = None
+    ; observability_traces_url = None
+    ; destroy_retention = None
+    ; alert_receiver_type = None
+    ; alert_receiver_url = None
+    ; alert_owner = None
+    ; alert_runbook_url = None
+    ; state_bucket = None
+    ; cluster_endpoint_cidr = None
+    ; dns_zone_ownership = None
+    ; node_failure_headroom_nodes = None
+    ; profile = None
+    ; shape = Some Sol_cli_profile.Local
+    ; provider_fields = []
+    ; secret_authorities = []
+    }
+  in
+  { Sol_cli_config.project = None; target; resources = []; services = [] }
+;;
+
 let run_database_setup
       ?(operation = Sol_cli_database_setup.Bootstrap)
       ?(ddl_password = "ddl-pw")
@@ -1924,6 +1981,7 @@ let run_database_setup
       ()
   =
   Sol_cli_database_setup_run.run
+    ~config:local_config
     ~ctx:Sol_cli_kube_destination.local_context
     ~namespace:"myapp-payments"
     ~ca_namespaces
@@ -2040,7 +2098,11 @@ let%test "database setup run: the CA is written into every consuming namespace" 
 
 (* Where the passwords come from: the authority, not a fresh generation. *)
 let resolve_passwords ~ctx () =
-  Sol_cli_database_setup_run.resolve ~ctx ~namespace:"myapp-payments" ~target:"payments"
+  Sol_cli_database_setup_run.resolve
+    ~config:local_config
+    ~ctx
+    ~namespace:"myapp-payments"
+    ~target:"payments"
 ;;
 
 let test_database_setup_bootstraps_only_without_a_record () =
@@ -2171,6 +2233,7 @@ let test_database_setup_pending_retry_applies_the_bootstrap_script () =
     let ctx = Sol_cli_kube_destination.local_context in
     match
       Sol_cli_database_setup_run.resolve
+        ~config:local_config
         ~ctx
         ~namespace:"myapp-payments"
         ~target:"payments"

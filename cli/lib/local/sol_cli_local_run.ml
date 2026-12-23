@@ -437,7 +437,9 @@ let plan ?(secret_values = []) ~root ~facts services =
              (if database_consumer
               then
                 [ ( "POSTGRES_URL"
-                  , Sol_cli_local_platform.postgres_url ~host:"localhost" ~port:5432 )
+                  , Sol_cli_local_platform.postgres_url
+                      ~host:"localhost"
+                      ~port:(Sol_cli_local_platform.postgres_local_port ()) )
                 ]
               else [])
              @
@@ -450,28 +452,43 @@ let plan ?(secret_values = []) ~root ~facts services =
                ]
              else []
            in
-           let base_env = base_env @ resource_env in
-           (match
-              local_secret_env
-                ~secret_values
-                ~secret_keys
-                ~database_consumer
-                ~unit_address:(svc.domain ^ "/" ^ svc.name)
-            with
+           let http_env =
+             match config.Sol_cli_toml.http with
+             | None -> Ok []
+             | Some (http : Sol_cli_toml.http_trigger) ->
+               (match http.exposure with
+                | Sol_cli_toml.Http_public ->
+                  Ok [ "SOL_HTTP_PATH", http.path; "SOL_HTTP_EXPOSURE", "public" ]
+                | Sol_cli_toml.Http_internal ->
+                  Error
+                    "an internal HTTP function requires a deployed target's workload \
+                     trust; local run supports public HTTP functions only")
+           in
+           (match http_env with
             | Error message -> Error (label svc, message)
-            | Ok secret_env ->
-              (match workload.Sol_cli_workspace_model.language with
-               | Some language ->
-                 (match recipe ~root ~base_env ~secret_env svc language with
-                  | Ok recipe -> Ok recipe
-                  | Error message -> Error (label svc, message))
-               | None ->
-                 Error
-                   ( label svc
-                   , Printf.sprintf
-                       "declares no language; add `language: ocaml` (or typescript or \
-                        rust) under services.%s in sol.yml"
-                       svc.name )))))
+            | Ok http_env ->
+              let base_env = base_env @ resource_env @ http_env in
+              (match
+                 local_secret_env
+                   ~secret_values
+                   ~secret_keys
+                   ~database_consumer
+                   ~unit_address:(svc.domain ^ "/" ^ svc.name)
+               with
+               | Error message -> Error (label svc, message)
+               | Ok secret_env ->
+                 (match workload.Sol_cli_workspace_model.language with
+                  | Some language ->
+                    (match recipe ~root ~base_env ~secret_env svc language with
+                     | Ok recipe -> Ok recipe
+                     | Error message -> Error (label svc, message))
+                  | None ->
+                    Error
+                      ( label svc
+                      , Printf.sprintf
+                          "declares no language; add `language: ocaml` (or typescript or \
+                           rust) under services.%s in sol.yml"
+                          svc.name ))))))
   in
   match
     List.filter_map
@@ -636,6 +653,80 @@ let launch_all ~output recipes =
          Error failure)
   in
   go [] recipes
+;;
+
+let invoke_with_stdin ~input_path (recipe : recipe) =
+  let input_fd =
+    try Ok (Unix.openfile input_path [ Unix.O_RDONLY ] 0) with
+    | Unix.Unix_error (error, _, _) -> Error (Unix.error_message error)
+  in
+  match input_fd with
+  | Error message -> Error (Spawn_failed { label = recipe.label; message })
+  | Ok input_fd ->
+    let close_input () =
+      try Unix.close input_fd with
+      | Unix.Unix_error _ -> ()
+    in
+    (match recipe.launch.argv with
+     | [] ->
+       close_input ();
+       Error (Spawn_failed { label = recipe.label; message = "empty invocation argv" })
+     | argv ->
+       let program = Sol_cli_process.resolve_program (List.hd argv) in
+       let env =
+         recipe.env |> List.map (fun (key, value) -> key ^ "=" ^ value) |> Array.of_list
+       in
+       let run_child () =
+         (try
+            (match recipe.launch.cwd with
+             | "" | "." -> ()
+             | cwd -> Unix.chdir cwd);
+            Unix.dup2 input_fd Unix.stdin;
+            Unix.execve program (Array.of_list argv) env
+          with
+          | Unix.Unix_error (error, _, _) ->
+            Sol_cli_report.err
+              "sol local invoke: %s: %s"
+              program
+              (Unix.error_message error)
+          | _ -> ());
+         Unix._exit 127
+       in
+       (match
+          try Ok (Unix.fork ()) with
+          | Unix.Unix_error (error, _, _) -> Error (Unix.error_message error)
+        with
+        | Error message ->
+          close_input ();
+          Error (Spawn_failed { label = recipe.label; message })
+        | Ok 0 -> run_child ()
+        | Ok pid ->
+          close_input ();
+          let rec wait () =
+            match Unix.waitpid [] pid with
+            | _, status -> status
+            | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+          in
+          let status = wait () in
+          (match status with
+           | Unix.WEXITED code -> Ok code
+           | Unix.WSIGNALED signal | Unix.WSTOPPED signal ->
+             Error (Signaled { label = recipe.label; signal }))))
+;;
+
+let invoke ~event (recipe : recipe) =
+  match event with
+  | None -> invoke_with_stdin ~input_path:"/dev/null" recipe
+  | Some bytes ->
+    (match
+       Sol_cli_fs.with_temp_file
+         ~prefix:"sol-local-invoke-"
+         ~suffix:".event"
+         bytes
+         (fun path -> invoke_with_stdin ~input_path:path recipe)
+     with
+     | Ok result -> result
+     | Error message -> Error (Spawn_failed { label = recipe.label; message }))
 ;;
 
 let reap_owned children =

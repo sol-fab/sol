@@ -185,7 +185,7 @@ run_apply() {
 }
 
 run_destroy() {
-  (cd "$tmp/work" && DESTROYING=1 LIFECYCLE_LOG="$1" "$sol" destroy prod/aws/us-east-1 --apply) \
+  (cd "$tmp/work" && DESTROYING=1 LIFECYCLE_LOG="$1" "$sol" destroy prod/aws/us-east-1 --apply --accept-unreleased) \
     >"$1.out" 2>&1
 }
 
@@ -825,18 +825,40 @@ if [ -z "$substrate_line" ] || [ "$wait_line" -ge "$substrate_line" ]; then
   exit 1
 fi
 
-# The same destroy with no seeded record: no recorded UID evidence means the workloads are
-# retained and reported, never deleted (docs/architecture/ownership.md) — and the substrate
-# destroy still proceeds, because Sol retaining an object it cannot prove it owns must not
-# block tearing down the target.
+# The same destroy with no seeded record: live workloads with no recorded UID are not
+# provably owned, so the default destroy refuses before any destructive step. With the
+# explicit --accept-unreleased override it retains and reports them, and may tear down the
+# substrate because the operator accepted that the absence check decides the outcome.
+no_release_dir="$tmp/no-release"
+mkdir -p "$no_release_dir"
+retain_refusal_log="$tmp/release-retain-refusal.log"
+if (cd "$tmp/work" && DESTROYING=1 WORKSPACE_PODS=1 \
+      FAKE_CONFIGMAP_DIR="$no_release_dir" LIFECYCLE_LOG="$retain_refusal_log" \
+      "$sol" destroy prod/gcp/us-central1 --apply) \
+  >"$retain_refusal_log.out" 2>&1
+then
+  cat "$retain_refusal_log.out" >&2
+  echo "destroy without recorded UID evidence proceeded without --accept-unreleased" >&2
+  exit 1
+fi
+grep -F -- '--accept-unreleased' "$retain_refusal_log.out" >/dev/null || {
+  echo "the refusal did not name the explicit override:" >&2
+  cat "$retain_refusal_log.out" >&2
+  exit 1
+}
+if grep -F ' destroy ' "$retain_refusal_log" >/dev/null; then
+  echo "destroy without recorded UID evidence reached terraform" >&2
+  grep -F ' destroy ' "$retain_refusal_log" >&2
+  exit 1
+fi
 retain_log="$tmp/release-retain-destroy.log"
 if ! (cd "$tmp/work" && DESTROYING=1 WORKSPACE_PODS=1 \
-        LIFECYCLE_LOG="$retain_log" \
-        "$sol" destroy prod/gcp/us-central1 --apply) \
+        FAKE_CONFIGMAP_DIR="$no_release_dir" LIFECYCLE_LOG="$retain_log" \
+        "$sol" destroy prod/gcp/us-central1 --apply --accept-unreleased) \
   >"$retain_log.out" 2>&1
 then
   cat "$retain_log.out" >&2
-  echo "destroy with no recorded evidence failed instead of retaining the workloads" >&2
+  echo "destroy with the explicit unreleased override failed instead of retaining workloads" >&2
   exit 1
 fi
 grep -F 'retaining' "$retain_log.out" >/dev/null || {
@@ -844,7 +866,7 @@ grep -F 'retaining' "$retain_log.out" >/dev/null || {
   cat "$retain_log.out" >&2
   exit 1
 }
-grep -F 'deployment/charge-svc' "$retain_log.out" >/dev/null || {
+grep -E 'deployment/(charge-svc|notify-worker)' "$retain_log.out" >/dev/null || {
   echo "the retained workloads were not named for the operator:" >&2
   cat "$retain_log.out" >&2
   exit 1
@@ -1755,6 +1777,23 @@ fi
 while IFS= read -r kubeconfig; do test ! -e "$kubeconfig"; done <"$tmp/kubeconfigs"
 
 rm -f "$RDS_PREPARED_FILE"
+no_evidence_log="$tmp/destroy-no-context.log"
+if (cd "$tmp/work" && DESTROYING=1 LIFECYCLE_LOG="$no_evidence_log" \
+      "$sol" destroy prod/aws/us-east-1 --apply) >"$no_evidence_log.out" 2>&1; then
+  echo "a destroy without kube_context and without --accept-unreleased proceeded" >&2
+  cat "$no_evidence_log.out" >&2
+  exit 1
+fi
+grep -F -- '--accept-unreleased' "$no_evidence_log.out" >/dev/null || {
+  echo "the refusal did not name the explicit override:" >&2
+  cat "$no_evidence_log.out" >&2
+  exit 1
+}
+if grep -F ' destroy ' "$no_evidence_log" >/dev/null; then
+  echo "a destroy without recorded UID evidence reached terraform" >&2
+  grep -F ' destroy ' "$no_evidence_log" >&2
+  exit 1
+fi
 log="$tmp/destroy-established.log"
 if ! run_destroy "$log"; then
   cat "$log.out" >&2
@@ -1992,7 +2031,7 @@ assert_contains "an unparseable interval is refused, naming the variable" \
 
 mismatch_log="$tmp/destroy-snapshot-mismatch.log"
 if (cd "$tmp/work" && DESTROYING=1 RDS_SNAPSHOT_MISMATCH=1 \
-      LIFECYCLE_LOG="$mismatch_log" "$sol" destroy prod/aws/us-east-1 --apply) \
+      LIFECYCLE_LOG="$mismatch_log" "$sol" destroy prod/aws/us-east-1 --apply --accept-unreleased) \
       >"$mismatch_log.out" 2>&1; then
   echo "a destroy whose prepared snapshot identity does not match the provider's must fail" >&2
   cat "$mismatch_log.out" >&2
@@ -2141,7 +2180,7 @@ mv "$tmp/window-original-environments.yml" "$tmp/work/sol/environments.yml"
 destroy_tri_log="$tmp/destroy-can-i-indeterminate.log"
 rm -f "$FAIL_MARKER_DIR/bootstrap-window"
 if ! (cd "$tmp/work" && DESTROYING=1 CAN_I_FAIL=1 LIFECYCLE_LOG="$destroy_tri_log" \
-      "$sol" destroy prod/aws/us-east-1 --apply) >"$destroy_tri_log.out" 2>&1; then
+      "$sol" destroy prod/aws/us-east-1 --apply --accept-unreleased) >"$destroy_tri_log.out" 2>&1; then
   echo "the destroy was blocked by the de-escalation probe, which must never strand a target:" >&2
   cat "$destroy_tri_log.out" >&2
   exit 1
@@ -2535,7 +2574,7 @@ case "$retention_region" in
 esac
 for bad in abc inf -1 nan; do
   if (cd "$tmp/work" && FAIL_ON="" DESTROYING=1 SOL_DESTROY_SNAPSHOT_INTERVAL_S="$bad" \
-        LIFECYCLE_LOG="$interval_log" "$sol" destroy prod/aws/us-east-1 --apply) \
+        LIFECYCLE_LOG="$interval_log" "$sol" destroy prod/aws/us-east-1 --apply --accept-unreleased) \
       >"$interval_log.out" 2>&1; then
     cat "$interval_log.out" >&2
     echo "REFAC-115: a destroy proceeded with SOL_DESTROY_SNAPSHOT_INTERVAL_S=$bad" >&2

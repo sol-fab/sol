@@ -17,6 +17,7 @@ GCP_KAFKA = "platform/cloud/gcp/cluster/kafka.tf"
 MODULE = "platform/cloud/modules/platform/main.tf"
 MODULE_VARS = "platform/cloud/modules/platform/variables.tf"
 DEPLOY = "platform/cloud/modules/platform/platform_deploy_rbac.tf"
+NETWORK = "platform/cloud/modules/platform/platform_network_facts.tf"
 PROVISIONER = "platform/cloud/modules/platform/platform_provisioner_rbac.tf"
 BOOTSTRAP = "platform/cloud/aws/bootstrap/main.tf"
 BOOTSTRAP_OUT = "platform/cloud/aws/bootstrap/outputs.tf"
@@ -101,6 +102,8 @@ resource "kubernetes_cluster_role_binding" "everywhere" {
     ("lease-lists-configmaps", edit(DEPLOY, 'verbs      = ["get", "update", "delete"]', 'verbs      = ["get", "update", "delete", "list"]'), "must grant exactly get/create/update/delete"),
     ("lease-reaches-secrets", edit(DEPLOY, '    resources  = ["configmaps"]\n    verbs      = ["create"]', '    resources  = ["configmaps", "secrets"]\n    verbs      = ["create"]'), "must grant exactly get/create/update/delete"),
     ("lease-bound-to-another-group", edit(DEPLOY, '    name      = "sol:deployers"', '    name      = "sol:everyone"', after='resource "kubernetes_role_binding" "sol_boundary_lease"'), "is not bound to sol:deployers in default"),
+    ("service-account-subject-api-group", edit(DEPLOY, '    api_group = ""', '    api_group = "rbac.authorization.k8s.io"', after='kind      = "ServiceAccount"'), "ServiceAccount RBAC subject carries apiGroup"),
+    ("network-facts-service-account-missing", edit(NETWORK, 'subject {\n    kind      = "ServiceAccount"', 'subject_removed {\n    kind      = "ServiceAccount"'), "network_facts does not bind"),
     ("kafka-ca-reader-missing", edit(DEPLOY, 'resource "kubernetes_role" "sol_kafka_ca_reader" {', 'resource "kubernetes_role" "sol_kafka_ca_reader_renamed" {'), "kubernetes_role.sol_kafka_ca_reader not found"),
     ("kafka-ca-reader-wrong-namespace", edit(DEPLOY, '    namespace = kubernetes_namespace.redpanda.metadata[0].name', '    namespace = "default"', after='resource "kubernetes_role" "sol_kafka_ca_reader"'), "must grant exactly get"),
     ("kafka-ca-reader-lists", edit(DEPLOY, '    verbs          = ["get"]', '    verbs          = ["get", "list"]', after='resource "kubernetes_role" "sol_kafka_ca_reader"'), "must grant exactly get"),
@@ -119,7 +122,8 @@ resource "kubernetes_cluster_role_binding" "everywhere" {
     ("publisher-deny-renamed", edit(BOOTSTRAP, 'sid    = "NoProvisionOrDeploy"', 'sid    = "NoProvisioning"'), "no longer explicitly denies provisioning/IAM"),
     ("publisher-deny-allows", edit(BOOTSTRAP, 'effect = "Deny"', 'effect = "Allow"', after='sid    = "NoProvisionOrDeploy"'), "no longer explicitly denies provisioning/IAM"),
     ("publisher-policy-output-renamed", edit(BOOTSTRAP_OUT, 'output "publisher_policy_json"', 'output "publisher_json"'), "no longer outputs publisher_policy_json"),
-    ("provisioner-binds", edit(PROVISIONER, '    verbs      = ["get", "list", "watch", "create", "update", "patch", "delete"]', '    verbs      = ["get", "list", "watch", "create", "update", "patch", "delete", "bind"]'), "grants escalate/bind"),
+    ("provisioner-wildcard", edit(PROVISIONER, '    verbs      = ["get", "list", "watch"]', '    verbs      = ["get", "list", "watch", "*"]'), "grants escalate/bind"),
+    ("provisioner-write", edit(PROVISIONER, '    verbs      = ["get", "list", "watch"]', '    verbs      = ["get", "list", "watch", "create"]'), "not read-only"),
     ("module-declares-a-backend", append(MODULE, '\nterraform {\n  backend "s3" {}\n}\n'), "the shared platform module declares a backend"),
     ("gcp-cluster-on-s3", edit(GCP, 'backend "gcs" {}', 'backend "s3" {}'), "the GCP cloud root declares the S3 backend"),
     ("aws-platform-wrong-backend", edit(AWS_PLATFORM, 'backend "s3" {}', 'backend "gcs" {}'), "no longer declares the s3 backend"),

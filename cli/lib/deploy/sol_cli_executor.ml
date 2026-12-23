@@ -31,8 +31,12 @@ let apply_workload_phased
   =
   let open Result.Syntax in
   let* () = Sol_cli_secret.verify_external_secret_destination ~ctx spec in
-  (* Reads the unit's Sol-managed Secret. On a first deploy the user has already
-     created it — and the namespace it lives in — with `sol secret set`. *)
+  let* () = Sol_cli_secret.verify_provider_secret_class_destination ~ctx spec in
+  (* Before the provider precondition: adopt an existing Kubernetes value into provider
+     authority and retire the Kubernetes copy. A unit with no legacy value is a no-op. *)
+  let* () = Sol_cli_secret_migration.reconcile_spec ~ctx spec in
+  (* Reads the unit's Sol-managed Secret, or the provider authority that replaced it. On a
+     first deploy the operator has already written the value with `sol secret set`. *)
   let* () = Sol_cli_secret.verify_workload_secret ~ctx spec in
   let* () = Sol_cli_manifest.apply_bundle_namespace ~ctx bundle in
   let* () = Sol_cli_manifest.apply_bundle_prerequisites ~ctx bundle in
@@ -50,10 +54,13 @@ let apply_workload_phased
 let rollout_wait_s = 240
 
 let pod_expectation (spec : Sol_cli_deployment_plan.service_spec) =
-  match spec.primitive with
-  | Sol_cli_deployment_plan.Fn -> Sol_cli_rollout_diagnosis.Ephemeral
-  | Sol_cli_deployment_plan.Svc | Sol_cli_deployment_plan.Worker ->
-    Sol_cli_rollout_diagnosis.Continuous
+  if Sol_cli_deployment_plan.is_http_function spec
+  then Sol_cli_rollout_diagnosis.Continuous
+  else (
+    match spec.primitive with
+    | Sol_cli_deployment_plan.Fn -> Sol_cli_rollout_diagnosis.Ephemeral
+    | Sol_cli_deployment_plan.Svc | Sol_cli_deployment_plan.Worker ->
+      Sol_cli_rollout_diagnosis.Continuous)
 ;;
 
 let workload_kind (spec : Sol_cli_deployment_plan.service_spec) =
@@ -65,8 +72,11 @@ let workload_kind (spec : Sol_cli_deployment_plan.service_spec) =
 
 let wait_for_workload_ready ~ctx ~(spec : Sol_cli_deployment_plan.service_spec) =
   match spec.primitive with
-  | Sol_cli_deployment_plan.Fn -> Ok ()
-  | Sol_cli_deployment_plan.Svc | Sol_cli_deployment_plan.Worker ->
+  | Sol_cli_deployment_plan.Fn when not (Sol_cli_deployment_plan.is_http_function spec) ->
+    Ok ()
+  | Sol_cli_deployment_plan.Fn
+  | Sol_cli_deployment_plan.Svc
+  | Sol_cli_deployment_plan.Worker ->
     let namespace = Sol_cli_deployment_plan.namespace_to_string spec.namespace in
     let k8s_name = Sol_cli_deployment_plan.k8s_name_to_string spec.k8s_name in
     (match
@@ -133,8 +143,15 @@ let dispatch_rendered ~ctx ~mode spec bundle =
    sol/secrets.local), so force every key to Sol_managed and never wait on ESO. *)
 let local_development_spec (spec : Sol_cli_deployment_plan.service_spec) =
   let key = "SOL_ALLOW_UNVERIFIED_JWT" in
+  (* Local runs have no target capability projection to supply a workload
+     issuer. Supply a local-only issuer so an internal route can boot; requests
+     still need a token, and this value is never rendered by a real target. *)
+  let issuer_key = "SOL_TRUSTED_WORKLOAD_ISSUER" in
   { spec with
-    config = (key, "1") :: List.remove_assoc key spec.config
+    config =
+      (key, "1")
+      :: (issuer_key, "https://local.sol.invalid")
+      :: List.remove_assoc key (List.remove_assoc issuer_key spec.config)
   ; secret_sources = []
   }
 ;;

@@ -1,3 +1,8 @@
+type execution =
+  | Kubernetes
+  | Serverless
+  | Mixed
+
 type target =
   { name : string
   ; env : string
@@ -12,6 +17,13 @@ type target =
   ; kubeconfig : string option
   ; terraform_var_file : string option
   ; observability_backend : string option
+  ; observability_logs_url : string option
+  ; observability_logs_username : string option
+  ; observability_logs_password_env : string option
+  ; observability_metrics_url : string option
+  ; observability_metrics_username : string option
+  ; observability_metrics_password_env : string option
+  ; observability_traces_url : string option
   ; destroy_retention : string option
   ; alert_receiver_type : string option
   ; alert_receiver_url : string option
@@ -34,6 +46,7 @@ and secret_authority =
       ; key : string
       }
 
+val execution_of_target : target -> execution
 val destination_of_target : target -> (Sol_cli_kube_destination.t, string) result
 
 type index =

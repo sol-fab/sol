@@ -28,8 +28,11 @@ let sample_workload : R.workload =
   ; external_secret_refs =
       [ "PAYMENT_API_KEY", "payments-vault", "production/payment-api" ]
   ; schedule = None
+  ; schedule_timezone = None
   ; scheduled_concurrency = "forbid"
   ; backoff_limit = 0
+  ; http_path = None
+  ; http_exposure = None
   ; replicas = 2
   ; availability = "single"
   ; consumes_kafka = false
@@ -266,7 +269,7 @@ let test_a_pre_requirements_record_is_refused_by_name () =
     check_bool
       "and the version this CLI writes"
       true
-      (Sol_cli_string.contains ~needle:"sol-release-v7" msg);
+      (Sol_cli_string.contains ~needle:"sol-release-v8" msg);
     check_bool
       "and says it is a format change, not damage"
       true
@@ -530,13 +533,14 @@ let test_record_digest_is_total_for_duplicate_keys () =
     (R.record_digest (with_config [ "K", "b"; "K", "a" ]))
 ;;
 
-(* The vector moved with `sol-release-v6 -> v7` (#1422): every workload now folds its declared
-   requirements into the record content, so both the canonical form and the id derived from it
-   change. A pinned vector that moves silently would be the thing this test exists to catch. *)
+(* The vector moved with `sol-release-v7 -> v8`: every workload now folds an HTTP function's
+   route and exposure into the record content, so both the canonical form and the id derived
+   from it change. A pinned vector that moves silently would be the thing this test exists to
+   catch. *)
 let test_record_digest_known_vector () =
   check_string
     "known canonical digest"
-    "324a5c2836da571b448002ddaf915401"
+    "3b62303e27e3acfb43b737100b4ed7a0"
     (R.record_digest sample_record)
 ;;
 
@@ -977,6 +981,7 @@ let read_boundary () =
   Sol_cli_release_store.retained_for_plan
     ~ctx:Sol_cli_kube_destination.local_context
     ~workspace:"myworkspace"
+    ~whole:true
 ;;
 
 let test_whole_target_deploy_tolerates_an_unreadable_boundary () =
@@ -989,6 +994,22 @@ let test_whole_target_deploy_tolerates_an_unreadable_boundary () =
           "expected an unreadable boundary to retain nothing, got %d"
           (List.length retained)
       | Error msg -> Windtrap.failf "expected a whole-target deploy to proceed: %s" msg))
+;;
+
+let test_scoped_deploy_refuses_an_unreadable_boundary () =
+  with_failing_kubectl (fun () ->
+    match
+      Sol_cli_release_store.retained_for_plan
+        ~ctx:Sol_cli_kube_destination.local_context
+        ~workspace:"myworkspace"
+        ~whole:false
+    with
+    | Error _ -> ()
+    | Ok retained ->
+      Windtrap.failf
+        "a scoped deploy must not treat an unreadable current release as empty (retained \
+         %d)"
+        (List.length retained))
 ;;
 
 let test_of_plan_rederives_the_plan_identity () =
@@ -1173,6 +1194,10 @@ let%test "scoped boundary (BUG-077): a full deploy supersedes every workload" =
 
 let%test "whole-target boundary: an unreadable boundary retains nothing" =
   test_whole_target_deploy_tolerates_an_unreadable_boundary ()
+;;
+
+let%test "scoped boundary: an unreadable boundary is refused" =
+  test_scoped_deploy_refuses_an_unreadable_boundary ()
 ;;
 
 let%test "of_plan: rederives the plan identity" =

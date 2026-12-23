@@ -4,8 +4,17 @@
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 TMP="$(mktemp -d)"
+export TF_VAR_grafana_oidc_client_id=self-test
+export TF_VAR_grafana_oidc_client_secret=self-test
 export TMP
 export ATTEMPT="${ATTEMPT:-aws-self-test}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
+LIFECYCLE_BIN="$REPO_ROOT/_build/default/internal/tooling/sol_qualification/bin/qualification_lifecycle.exe"
+if [ ! -x "$LIFECYCLE_BIN" ]; then
+  echo "build $LIFECYCLE_BIN before running the AWS row suite" >&2
+  exit 1
+fi
 # A fixed image tag: `prepare` builds under it and `cloud` publishes under it, so the seeding
 # helpers and the harness name the same tag. The harness's own default is `row-<timestamp>`.
 export APP_TAG="${APP_TAG:-row-self-test}"
@@ -222,6 +231,14 @@ exit 0
 STUB
 chmod +x "$ROOT/internal/qualification/aws/app-transaction.sh"
 
+cat >"$ROOT/internal/qualification/aws/app-transaction-ts.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'order id: ord-qual01\nread-back: the worker effect ord-qual01 is visible to the service\n' \
+  >"$1/app-transaction-ts.txt"
+exit 0
+STUB
+chmod +x "$ROOT/internal/qualification/aws/app-transaction-ts.sh"
+
 cat >"$ROOT/internal/qualification/aws/transport-transaction.sh" <<'STUB'
 #!/usr/bin/env bash
 printf 'KUBECONFIG_TRANSPORT=%s APP_NS=%s APP_SERVICE=%s SCENARIO=%s\n' \
@@ -259,6 +276,7 @@ qualreg:
     aws/us-east-1:
       cluster_name: test-cluster
       cluster_issuer: letsencrypt-staging
+      base_domain: qual-aws.sol-fab.dev
       state_bucket: sol-qual-test-tfstate
       # `sol deploy` takes no --var-file; the row's roots read this file.
       terraform_var_file: /tmp/qual.tfvars
@@ -316,7 +334,8 @@ cat >"$TMP/bin/aws" <<'STUB'
 printf 'aws %s\n' "$*" >>"$AWS_LOG"
 class_read() {
   case "$1 $2" in
-    "eks list-clusters" | "rds describe-db-instances" | "rds describe-db-subnet-groups" | \
+    "eks list-clusters" | "eks list-access-entries" | "eks list-associated-access-policies" | \
+      "rds describe-db-instances" | "rds describe-db-subnet-groups" | \
       "rds describe-db-snapshots" | "ec2 describe-instances" | "ec2 describe-vpcs" | \
       "ec2 describe-nat-gateways" | "ec2 describe-addresses" | "ec2 describe-volumes" | \
       "elbv2 describe-load-balancers" | "elbv2 describe-tags" | "ecr describe-repositories" | \
@@ -328,6 +347,10 @@ class_read() {
     *) return 1 ;;
   esac
 }
+if [ "${STUB_CREDENTIALS_EXPIRING:-0}" = "1" ] && [ "$1 $2" = "configure export-credentials" ]; then
+  printf 'export AWS_ACCESS_KEY_ID=stub\nexport AWS_SECRET_ACCESS_KEY=stub\nexport AWS_SESSION_TOKEN=stub\nexport AWS_CREDENTIAL_EXPIRATION=2020-01-01T00:00:00+00:00\n'
+  exit 0
+fi
 if [ "${STUB_CREDENTIALS_STALE:-0}" = "1" ] && [ "$1 $2" = "configure export-credentials" ]; then
   printf 'failed to refresh cached credentials, refresh cached SSO token failed, unable to refresh SSO token, operation error SSO OIDC: CreateToken, https response error StatusCode: 400, InvalidGrantException\n' >&2
   exit 255
@@ -405,6 +428,20 @@ case "$1 $2" in
     ;;
   "eks list-clusters")
     if [ "${STUB_LIVE_EKS:-0}" = "1" ]; then printf '{"clusters":["test-cluster"]}\n'; else printf '{"clusters":[]}\n'; fi
+    ;;
+  "eks list-access-entries")
+    if [ "${STUB_LIVE_ACCESS_ENTRY:-0}" = "1" ]; then
+      printf '{"accessEntries":["arn:aws:iam::123456789012:role/qualifier"]}\n'
+    else
+      printf '{"accessEntries":[]}\n'
+    fi
+    ;;
+  "eks list-associated-access-policies")
+    if [ "${STUB_LIVE_ACCESS_ENTRY:-0}" = "1" ]; then
+      printf '{"associatedAccessPolicies":[{"policyArn":"arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"}]}\n'
+    else
+      printf '{"associatedAccessPolicies":[]}\n'
+    fi
     ;;
   "rds describe-db-instances")
     if [ "${STUB_MALFORMED_RDS:-0}" = "1" ]; then
@@ -856,6 +893,18 @@ STUB
 chmod +x "$TMP/bin/qualification_database_ca"
 
 
+
+cat >"$TMP/bin/dig" <<'STUB'
+#!/usr/bin/env bash
+if [ "${STUB_DIG_BROKEN:-0}" = 1 ]; then
+  printf 'dig: symbol lookup error: libc.so.6: undefined symbol\n' >&2
+  exit 127
+fi
+printf 'ns-1.awsdns-01.org.\n'
+STUB
+chmod +x "$TMP/bin/dig"
+
+
 cat >"$TMP/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >>"$CURL_LOG"
@@ -924,7 +973,8 @@ chmod +x "$TMP/bin/terraform"
 # its own. SKIP_PREPARE=1 leaves both absent for the refusal scenarios.
 stub_prepare() {
   local unit
-  mkdir -p "$LOG_DIR"
+  mkdir -p "$LOG_DIR/app-build-context"
+  cp -R "$WORKSPACE/app" "$LOG_DIR/app-build-context/app"
   # The attempt identity a real prepare writes; without it the cloud run refuses a log dir
   # that holds evidence for no attempt.
   {
@@ -1060,7 +1110,9 @@ PY
     PUBLISHER_ROLE_ARN="$PUBLISHER_ROLE_ARN" \
     STUB_APP_REFUSALS=1 STUB_APP_MARKER_DIR="$STUB_APP_MARKER_DIR" \
     SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" \
-    SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" PHASE_TIMEOUT=60 "$@" \
+    SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" PHASE_TIMEOUT=60 \
+    SOL_QUALIFICATION_LIFECYCLE="${SOL_QUALIFICATION_LIFECYCLE:-${LIFECYCLE_BIN:-}}" \
+    TF_VAR_db_password="${TF_VAR_db_password-test-password}" "$@" \
     "$ROOT/internal/qualification/aws/live-qual.sh" app >"$TMP/$name.out" 2>&1
   local harness_rc=$?
   printf '%s\n' "$harness_rc" >"$TMP/$name.rc"
@@ -1143,6 +1195,14 @@ PY
   esac
   export STUB_ECR_LIFECYCLE
   seed_independent_capture "$phase"
+  # `verify` and `inventory` assess the attempt identity as well as the ledger.
+  # Scenarios that do not run an earlier phase still need the identity the real
+  # attempt would have written.
+  if { [ "$phase" = verify ] || [ "$phase" = inventory ]; }; then
+    [ -f "$LOG_DIR/phase-verdicts.txt" ] || : >"$LOG_DIR/phase-verdicts.txt"
+    [ -s "$LOG_DIR/attempt.txt" ] || seed_attempt "$name"
+    [ -f "$LOG_DIR/phase-verdicts.txt" ] || : >"$LOG_DIR/phase-verdicts.txt"
+  fi
   if [ -n "${PRESEED_FOREIGN_ATTEMPT:-}" ]; then
     mkdir -p "$LOG_DIR"
     printf 'attempt=%s\n' "$PRESEED_FOREIGN_ATTEMPT" >"$LOG_DIR/attempt.txt"
@@ -1154,7 +1214,9 @@ PY
     PUBLISHER_ROLE_ARN="$PUBLISHER_ROLE_ARN" \
     OPERATOR_ROLE_ARN=arn:aws:iam::1:role/operator QUALIFIER_ROLE=qualifier \
     SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" \
-    SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" PHASE_TIMEOUT=60 "$@" \
+    SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" PHASE_TIMEOUT=60 \
+    SOL_QUALIFICATION_LIFECYCLE="${SOL_QUALIFICATION_LIFECYCLE:-${LIFECYCLE_BIN:-}}" \
+    TF_VAR_db_password="${TF_VAR_db_password-test-password}" "$@" \
     "$ROOT/internal/qualification/aws/live-qual.sh" "$phase" >"$TMP/$name.out" 2>&1
   local harness_rc=$?
   printf '%s\n' "$harness_rc" >"$TMP/$name.rc"
@@ -1225,7 +1287,8 @@ run_phase_sigterm() {
     PUBLISHER_ROLE_ARN="$PUBLISHER_ROLE_ARN" \
     OPERATOR_ROLE_ARN=arn:aws:iam::1:role/operator QUALIFIER_ROLE=qualifier \
     SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" \
-    SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" PHASE_TIMEOUT=60 "$@" \
+    SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" PHASE_TIMEOUT=60 \
+    TF_VAR_db_password=test-password "$@" \
     "$ROOT/internal/qualification/aws/live-qual.sh" "$phase" >"$TMP/$name.out" 2>&1 &
   local harness_pid=$! waited=0
   while [ ! -e "$LOG_DIR/cloud-apply.log" ] && [ "$waited" -lt 100 ]; do
@@ -1479,6 +1542,8 @@ lacks "and no establishment is attempted" "establish " "$TMP/norole.establish"
 printf '\nscenario: the app phase drives its transaction through the qualification transport\n'
 run_phase apptransport app TRANSPORT=1 STUB_DDL_NAMESPACE=sol-db-qualreg-aws-us-east-1 STUB_REQUIRE_SUBMISSION_AUTHORITY=1
 is "exit 0" "$(cat "$TMP/apptransport.rc")" "0"
+lacks "a successful app retains the target for the explicit destroy" \
+  "sol destroy" "$TMP/apptransport.sol"
 has "the delivery observation cites the transport transcript" \
   "transport-transaction.txt" "$TMP/apptransport.logs/kafka-delivery.json"
 is "the transport is re-established after the final deploy" \
@@ -1517,6 +1582,7 @@ is "the transport is established exactly twice" \
 lacks "never the deploy identity's kubeconfig" \
   "KUBECONFIG_TRANSPORT=$TMP/apptransport.logs/kubeconfig-deploy.yaml" "$TMP/apptransport.transport"
 exists "and the application's own logs are captured for the record" "$TMP/apptransport.logs/app-svc.log"
+has "and an OCaml-only target leaves the missing TS evidence to the producer" "producer will refuse" "$TMP/apptransport.out"
 exists "for the worker too" "$TMP/apptransport.logs/app-worker.log"
 establish_at="$(grep -n 'transport-establish' "$TMP/apptransport.out" | head -1 | cut -d: -f1)"
 transaction_at="$(grep -n 'app-transaction' "$TMP/apptransport.out" | head -1 | cut -d: -f1)"
@@ -1584,6 +1650,8 @@ printf '\nscenario: the cloud phase runs the cold deploy, publishes into Sol'"'"
 KEEP_LOG_DIR=1 run_phase cloudrun prepare
 KEEP_LOG_DIR=1 run_phase cloudrun cloud
 is "exit 0" "$(cat "$TMP/cloudrun.rc")" "0"
+lacks "a successful cloud retains the target for app" \
+  "sol destroy" "$TMP/cloudrun.sol"
 has "the cold deploy runs with no image references" \
   "deploy qualreg/aws/us-east-1 --registry $ECR [runner=" "$TMP/cloudrun.sol"
 has "it reconciles the environment" \
@@ -1625,33 +1693,33 @@ has "and is not promotion-eligible" "promotion_eligible=no" "$TMP/issuerfresh.lo
 has "from a fresh identity, not a continuation" "started=" "$TMP/issuerfresh.logs/attempt.txt"
 
 printf '\nscenario: the promotion attempt declares production and is labelled accordingly\n'
-sed -i 's/cluster_issuer: letsencrypt-staging/cluster_issuer: letsencrypt-production/' "$WORKSPACE/sol/environments.local.yml"
-KEEP_LOG_DIR=1 CLUSTER_ISSUER=letsencrypt-production run_phase issuerprod prepare
-has "records the production issuer" "issuer=letsencrypt-production" "$TMP/issuerprod.logs/attempt.txt"
+sed -i 's/cluster_issuer: letsencrypt-staging/cluster_issuer: letsencrypt-prod/' "$WORKSPACE/sol/environments.local.yml"
+KEEP_LOG_DIR=1 CLUSTER_ISSUER=letsencrypt-prod run_phase issuerprod prepare
+has "records the production issuer" "issuer=letsencrypt-prod" "$TMP/issuerprod.logs/attempt.txt"
 has "labels the attempt production" "claim=production" "$TMP/issuerprod.logs/attempt.txt"
 has "and marks it promotion-eligible" "promotion_eligible=yes" "$TMP/issuerprod.logs/attempt.txt"
-sed -i 's/cluster_issuer: letsencrypt-production/cluster_issuer: letsencrypt-staging/' "$WORKSPACE/sol/environments.local.yml"
+sed -i 's/cluster_issuer: letsencrypt-prod/cluster_issuer: letsencrypt-staging/' "$WORKSPACE/sol/environments.local.yml"
 
 printf '\nscenario: a continuation preserves the original attempt labels\n'
-SEED_ISSUER=letsencrypt-production SEED_CLAIM=production seed_attempt issuercont
-sed -i 's/cluster_issuer: letsencrypt-staging/cluster_issuer: letsencrypt-production/' "$WORKSPACE/sol/environments.local.yml"
-KEEP_LOG_DIR=1 CLUSTER_ISSUER=letsencrypt-production run_phase issuercont prepare
+SEED_ISSUER=letsencrypt-prod SEED_CLAIM=production seed_attempt issuercont
+sed -i 's/cluster_issuer: letsencrypt-staging/cluster_issuer: letsencrypt-prod/' "$WORKSPACE/sol/environments.local.yml"
+KEEP_LOG_DIR=1 CLUSTER_ISSUER=letsencrypt-prod run_phase issuercont prepare
 has "the continuation keeps the recorded issuer" \
-  "issuer=letsencrypt-production" "$TMP/issuercont.logs/attempt.txt"
+  "issuer=letsencrypt-prod" "$TMP/issuercont.logs/attempt.txt"
 has "and the recorded claim" "claim=production" "$TMP/issuercont.logs/attempt.txt"
 has "and the recorded promotion eligibility" \
   "promotion_eligible=yes" "$TMP/issuercont.logs/attempt.txt"
 has "and records that it continued" "continued=" "$TMP/issuercont.logs/attempt.txt"
-sed -i 's/cluster_issuer: letsencrypt-production/cluster_issuer: letsencrypt-staging/' "$WORKSPACE/sol/environments.local.yml"
+sed -i 's/cluster_issuer: letsencrypt-prod/cluster_issuer: letsencrypt-staging/' "$WORKSPACE/sol/environments.local.yml"
 
 printf '\nscenario: a continuation cannot adopt a different issuer\n'
-SEED_ISSUER=letsencrypt-production SEED_CLAIM=production seed_attempt issuerdiff
+SEED_ISSUER=letsencrypt-prod SEED_CLAIM=production seed_attempt issuerdiff
 KEEP_LOG_DIR=1 run_phase issuerdiff prepare
 refused issuerdiff "a continuation that declares a different issuer is refused"
 has "and names the new-ATTEMPT requirement" \
   "different issuer requires a new ATTEMPT" "$TMP/issuerdiff.out"
 has "the continuation keeps the original production issuer, not the target staging issuer" \
-  "issuer=letsencrypt-production" "$TMP/issuerdiff.logs/attempt.txt"
+  "issuer=letsencrypt-prod" "$TMP/issuerdiff.logs/attempt.txt"
 has "and the original production claim" "claim=production" "$TMP/issuerdiff.logs/attempt.txt"
 lacks "it never re-derives the staging target's issuer" "issuer=letsencrypt-staging" \
   "$TMP/issuerdiff.logs/attempt.txt"
@@ -1804,13 +1872,36 @@ run_phase cleanuprun cleanup
 refused cleanuprun "cleanup is no longer a phase"
 lacks "and the usage no longer offers it" "| cleanup" "$TMP/cleanuprun.out"
 
+printf '\nscenario: cloud refuses before mutation when public delegation cannot be read\n'
+KEEP_LOG_DIR=1 run_phase dnsbroken cloud STUB_DIG_BROKEN=1
+refused dnsbroken "a cloud phase with a broken DNS tool is refused"
+has "and names the unreadable delegation" "public delegation" "$TMP/dnsbroken.out"
+lacks "and no cold deploy runs" "deploy qualreg/aws/us-east-1" "$TMP/dnsbroken.sol"
+not_exists "and no provider apply is attempted" "$TMP/dnsbroken.logs/cloud-apply.log"
+
+printf '\nscenario: a cloud phase with no prepared contract refuses before provider mutation\n'
+printf '\nscenario: cloud refuses credentials that expire inside the run window\n'
+KEEP_LOG_DIR=1 run_phase expiring cloud STUB_CREDENTIALS_EXPIRING=1
+refused expiring "a cloud phase whose credentials expire during the run is refused"
+has "and names the remaining window" "only" "$TMP/expiring.out"
+has "and the required window" "needs at least" "$TMP/expiring.out"
+lacks "and no cold deploy runs" "deploy qualreg/aws/us-east-1" "$TMP/expiring.sol"
+
 printf '\nscenario: a cloud phase with nothing to publish still refuses at the artifact gate\n'
 SKIP_PREPARE=1 run_phase noprep cloud
-refused noprep "a run with no built images cannot preview the target"
-has "the cold deploy still refuses at the artifact gate" \
-  "Deployment incomplete." "$TMP/noprep.logs/cloud-apply.log"
-has "and the phase says why it cannot go on: it has no candidate-bound contract to assert against" \
-  "no candidate-bound build context" "$TMP/noprep.out"
+refused noprep "a run with no prepared contract cannot start the cloud phase"
+has "and the phase names the missing candidate-bound contract" \
+  "requires the candidate-bound build context prepare writes" "$TMP/noprep.out"
+lacks "and no cold deploy runs" "deploy qualreg/aws/us-east-1" "$TMP/noprep.sol"
+not_exists "and no provider apply is attempted" "$TMP/noprep.logs/cloud-apply.log"
+
+printf '\nscenario: a missing RDS master password refuses before provider mutation\n'
+TF_VAR_db_password= KEEP_LOG_DIR=1 run_phase nopassword cloud
+refused nopassword "a cloud phase without an RDS master password is refused"
+has "and names the required variable" "TF_VAR_db_password is not set" "$TMP/nopassword.out"
+lacks "and no cold deploy runs" "deploy qualreg/aws/us-east-1" "$TMP/nopassword.sol"
+not_exists "and no provider apply is attempted" "$TMP/nopassword.logs/cloud-apply.log"
+unset TF_VAR_db_password
 
 printf '\nscenario: a run with a contract but nothing built still refuses before the preview\n'
 KEEP_LOG_DIR=1 run_phase nodigests prepare
@@ -1819,9 +1910,9 @@ KEEP_LOG_DIR=1 run_phase nodigests prepare
 export STUB_NO_BUILT_TAGS=1
 KEEP_LOG_DIR=1 run_phase nodigests cloud STUB_NO_BUILT_TAGS=1
 unset STUB_NO_BUILT_TAGS
-refused nodigests "a run with no built images cannot preview the target"
-has "and the phase says why it cannot go on" \
-  "the run published no image digests" "$TMP/nodigests.out"
+refused nodigests "a run with no built images cannot start the cloud phase"
+has "and the phase says the prepare images are missing" \
+  "requires the images prepare built" "$TMP/nodigests.out"
 
 printf '\nscenario: prepare builds the run images and touches no provider state\n'
 KEEP_LOG_DIR=1 run_phase prep prepare
@@ -1928,6 +2019,14 @@ has "the attempt's kubeconfig is re-established at the cluster's current endpoin
 has "and the release is recorded as attempted" \
   "destroy_release_cleanup: attempted" "$TMP/destroyregen.logs/destroy-kubeconfig.txt"
 
+printf '\nscenario: a missing CA binary refuses before the app deploy\n'
+mv "$TMP/bin/qualification_database_ca" "$TMP/bin/qualification_database_ca.hidden"
+KEEP_LOG_DIR=1 run_phase noca app
+mv "$TMP/bin/qualification_database_ca.hidden" "$TMP/bin/qualification_database_ca"
+refused noca "an app phase without the CA driver is refused"
+has "and names the missing executable" "database-CA qualifier is not executable" "$TMP/noca.out"
+lacks "and no deploy runs" "deploy qualreg/aws/us-east-1" "$TMP/noca.sol"
+
 printf '\nscenario: the prepare and cloud phases publish exactly the selected units\n'
 KEEP_LOG_DIR=1 run_phase alphaunits prepare APP_UNITS="orders_svc fulfilment_worker"
 # `run_phase` truncates the docker log per invocation, so keep the build phase's before the cloud
@@ -1937,7 +2036,7 @@ KEEP_LOG_DIR=1 SKIP_PREPARE=1 run_phase alphaunits cloud \
   APP_UNITS="orders_svc fulfilment_worker" SVC_UNIT=orders_svc WORKER_UNIT=fulfilment_worker
 is "exit 0" "$(cat "$TMP/alphaunits.rc")" "0"
 has "the service image is built from the selected unit" \
-  "docker build -f $TMP/alphaunits.logs/app-build-context/app/payments/orders_svc/Dockerfile" \
+  "docker build --platform linux/amd64 --provenance=false --sbom=false -f $TMP/alphaunits.logs/app-build-context/app/payments/orders_svc/Dockerfile" \
   "$TMP/alphaunits.prepare-docker"
 has "and from the candidate revision's context, not the checkout" \
   " $TMP/alphaunits.logs/app-build-context" "$TMP/alphaunits.prepare-docker"
@@ -1979,7 +2078,7 @@ HARNESS_AHEAD="$(git -C "$WORKSPACE" rev-parse HEAD)"
 run_phase aheadoftag prepare APP_UNITS="orders_svc"
 is "the run exits 0" "$(cat "$TMP/aheadoftag.rc")" "0"
 has "the build context is the candidate revision's, not the harness's" \
-  "docker build -f $TMP/aheadoftag.logs/app-build-context/app/payments/orders_svc/Dockerfile" \
+  "docker build --platform linux/amd64 --provenance=false --sbom=false -f $TMP/aheadoftag.logs/app-build-context/app/payments/orders_svc/Dockerfile" \
   "$TMP/aheadoftag.docker"
 has "the binding names the candidate revision" \
   "candidate_revision: $CANDIDATE_REVISION" "$TMP/aheadoftag.logs/candidate-binding.txt"
@@ -2092,6 +2191,12 @@ run_phase live-residue verify STUB_LIVE_INSTANCE=1
 refused live-residue "a live instance fails the verification"
 has "a live instance reads PRESENT" "ec2-instance: PRESENT" \
   "$TMP/live-residue.logs/aws-inventory-verdict.txt"
+run_phase live-access-entry verify STUB_LIVE_EKS=1 STUB_LIVE_ACCESS_ENTRY=1
+refused live-access-entry "a qualifier access entry fails the verification"
+has "the qualifier access entry reads PRESENT" "eks-access-entry-policy: PRESENT" \
+  "$TMP/live-access-entry.logs/aws-inventory-verdict.txt"
+has "and names the cluster-admin association" "AmazonEKSClusterAdminPolicy" \
+  "$TMP/live-access-entry.logs/aws-inventory-verdict.txt"
 run_phase live-nat verify STUB_LIVE_NAT=1
 refused live-nat "a live NAT gateway fails the verification"
 has "a live NAT gateway reads PRESENT" "nat-gateway: PRESENT" \
@@ -2181,8 +2286,8 @@ has "and the promotion-eligible path" "restart the whole row" "$TMP/spent.out"
 
 printf '\nscenario: resume carries provisioning inputs into a diagnostic attempt\n'
 mkdir -p "$TMP/resume-src/ca-evidence/members"
-printf 'attempt=spent\nrow=qualreg\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
-  >"$TMP/resume-src/attempt.txt"
+printf 'attempt=spent\nrow=qualreg\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\ncandidate_revision=%s\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  "$CANDIDATE_REVISION" >"$TMP/resume-src/attempt.txt"
 printf 'checkout_svc=example/checkout@sha256:%064d\n' 0 >"$TMP/resume-src/app-image-refs.txt"
 printf '{}\n' >"$TMP/resume-src/database-contract-pins.json"
 : >"$TMP/resume-src/ca-evidence/members/spent-verdict"
@@ -2197,6 +2302,13 @@ present "$TMP/resumed.logs/database-contract-pins.json" "carries the contract pi
 not_exists "never carries the spent CA evidence" "$TMP/resumed.logs/ca-evidence"
 has "and says it is diagnostic" "diagnostic only, not promotion-eligible" "$TMP/resumed.out"
 
+printf '\nscenario: verify does not tear down a target it did not create\n'
+mkdir -p "$TMP/verify-readonly.logs"
+printf 'lifecycle phase: CloudBootstrap\n' >"$TMP/verify-readonly.logs/cloud-apply.log"
+KEEP_LOG_DIR=1 run_phase verify-readonly verify
+is "the read-only verify succeeds" "$(cat "$TMP/verify-readonly.rc")" "0"
+lacks "and never invokes teardown" "sol destroy" "$TMP/verify-readonly.sol"
+
 printf '\nscenario: promotion eligibility needs every required phase in one attempt\n'
 run_phase ledger-missing verify
 has "a verify without a phase ledger is not promotable" \
@@ -2206,11 +2318,19 @@ has "and says the required phases are incomplete" \
 mkdir -p "$TMP/ledger-ok.logs"
 printf 'phase=prepare exit=0 at=x\nphase=cloud exit=0 at=x\nphase=app exit=0 at=x\nphase=destroy exit=0 at=x\n' \
   >"$TMP/ledger-ok.logs/phase-verdicts.txt"
-KEEP_LOG_DIR=1 SEED_ISSUER=letsencrypt-production SEED_CLAIM=production run_phase ledger-ok verify
+KEEP_LOG_DIR=1 SEED_ISSUER=letsencrypt-prod SEED_CLAIM=production run_phase ledger-ok verify
 has "a complete continuous sequence is promotable" \
   "promotion_eligible=yes" "$TMP/ledger-ok.logs/promotion-eligibility.txt"
 has "and records the continuity" \
   "attempt_continuity=continuous" "$TMP/ledger-ok.logs/promotion-eligibility.txt"
+mkdir -p "$TMP/ledger-retry.logs"
+printf 'phase=prepare exit=0 at=x\nphase=cloud exit=0 at=x\nphase=app exit=1 at=x\nphase=app exit=0 at=x\nphase=destroy exit=0 at=x\n' \
+  >"$TMP/ledger-retry.logs/phase-verdicts.txt"
+KEEP_LOG_DIR=1 SEED_ISSUER=letsencrypt-prod SEED_CLAIM=production run_phase ledger-retry verify
+has "a failed phase followed by a success is not promotable" \
+  "promotion_eligible=no" "$TMP/ledger-retry.logs/promotion-eligibility.txt"
+has "and the repeated phase fails the required sequence" \
+  "required_phases_ok=no" "$TMP/ledger-retry.logs/promotion-eligibility.txt"
 printf 'phase=prepare exit=0 at=x\nphase=cloud exit=0 at=x\nphase=app exit=0 at=x\nphase=destroy exit=0 at=x\n' \
   >>"$TMP/resumed.logs/phase-verdicts.txt"
 KEEP_LOG_DIR=1 run_phase resumed verify
@@ -2219,6 +2339,8 @@ has "a staging attempt with a complete ledger is not promotion-eligible" \
   "promotion_eligible=no" "$TMP/ledger-staging.logs/promotion-eligibility.txt"
 has "but its continuity is continuous, not resumed" \
   "attempt_continuity=continuous" "$TMP/ledger-staging.logs/promotion-eligibility.txt"
+lacks "and it is not described as a resumed attempt" \
+  "resumed attempt" "$TMP/ledger-staging.out"
 has "a resumed attempt is never promotable even with a complete ledger" \
   "promotion_eligible=no" "$TMP/resumed.logs/promotion-eligibility.txt"
 has "and records the resumed continuity" \
@@ -2226,13 +2348,67 @@ has "and records the resumed continuity" \
 
 printf '\nscenario: resume refuses a different specimen\n'
 mkdir -p "$TMP/resume-foreign"
-printf 'attempt=spent\nrow=qualreg\ntarget=other/aws/us-east-1\nstate_key=sol/other/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
-  >"$TMP/resume-foreign/attempt.txt"
+printf 'attempt=spent\nrow=qualreg\ntarget=other/aws/us-east-1\nstate_key=sol/other/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\ncandidate_revision=%s\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  "$CANDIDATE_REVISION" >"$TMP/resume-foreign/attempt.txt"
 printf 'x\n' >"$TMP/resume-foreign/app-image-refs.txt"
 printf '{}\n' >"$TMP/resume-foreign/database-contract-pins.json"
 run_phase resumed-foreign resume "RESUME_FROM=$TMP/resume-foreign" ATTEMPT=resumed-foreign
 is "a different target is refused" "$(cat "$TMP/resumed-foreign.rc")" "2"
 has "and names the mismatch" "resume:" "$TMP/resumed-foreign.out"
+
+printf '\nscenario: resume refuses a different candidate\n'
+mkdir -p "$TMP/resume-candidate"
+printf 'attempt=spent\nrow=qualreg\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\ncandidate_revision=%040d\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  1 >"$TMP/resume-candidate/attempt.txt"
+printf 'x\n' >"$TMP/resume-candidate/app-image-refs.txt"
+printf '{}\n' >"$TMP/resume-candidate/database-contract-pins.json"
+run_phase resumed-candidate resume "RESUME_FROM=$TMP/resume-candidate" ATTEMPT=resumed-candidate
+is "a different candidate is refused" "$(cat "$TMP/resumed-candidate.rc")" "2"
+has "and names the candidate mismatch" "candidate revision" "$TMP/resumed-candidate.out"
+not_exists "and creates no attempt" "$TMP/resumed-candidate.logs/attempt.txt"
+not_exists "and copies no images" "$TMP/resumed-candidate.logs/app-image-refs.txt"
+
+printf '\nscenario: resume refuses a different row\n'
+mkdir -p "$TMP/resume-row"
+printf 'attempt=spent\nrow=otherrow\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\ncandidate_revision=%s\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  "$CANDIDATE_REVISION" >"$TMP/resume-row/attempt.txt"
+printf 'x\n' >"$TMP/resume-row/app-image-refs.txt"
+printf '{}\n' >"$TMP/resume-row/database-contract-pins.json"
+run_phase resumed-row resume "RESUME_FROM=$TMP/resume-row" ATTEMPT=resumed-row
+is "a different row is refused" "$(cat "$TMP/resumed-row.rc")" "2"
+has "and names the row mismatch" "row is" "$TMP/resumed-row.out"
+not_exists "and creates no attempt" "$TMP/resumed-row.logs/attempt.txt"
+
+printf '\nscenario: resume refuses missing provenance\n'
+mkdir -p "$TMP/resume-no-revision"
+printf 'attempt=spent\nrow=qualreg\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  >"$TMP/resume-no-revision/attempt.txt"
+printf 'x\n' >"$TMP/resume-no-revision/app-image-refs.txt"
+printf '{}\n' >"$TMP/resume-no-revision/database-contract-pins.json"
+run_phase resumed-no-revision resume "RESUME_FROM=$TMP/resume-no-revision" ATTEMPT=resumed-no-revision
+is "a source without a candidate revision is refused" "$(cat "$TMP/resumed-no-revision.rc")" "2"
+has "and names the missing provenance" "candidate revision" "$TMP/resumed-no-revision.out"
+not_exists "and creates no attempt" "$TMP/resumed-no-revision.logs/attempt.txt"
+
+mkdir -p "$TMP/resume-no-row"
+printf 'attempt=spent\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\ncandidate_revision=%s\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  "$CANDIDATE_REVISION" >"$TMP/resume-no-row/attempt.txt"
+printf 'x\n' >"$TMP/resume-no-row/app-image-refs.txt"
+printf '{}\n' >"$TMP/resume-no-row/database-contract-pins.json"
+run_phase resumed-no-row resume "RESUME_FROM=$TMP/resume-no-row" ATTEMPT=resumed-no-row
+is "a source without a row is refused" "$(cat "$TMP/resumed-no-row.rc")" "2"
+has "and names the missing row" "qualification row" "$TMP/resumed-no-row.out"
+not_exists "and creates no attempt" "$TMP/resumed-no-row.logs/attempt.txt"
+
+mkdir -p "$TMP/resume-bad-revision"
+printf 'attempt=spent\nrow=qualreg\ntarget=qualreg/aws/us-east-1\nstate_key=sol/qualreg/aws/us-east-1/cloud.tfstate\ncluster=test-cluster\ncandidate_revision=not-a-revision\nissuer=letsencrypt-staging\nclaim=mechanism-only\npromotion_eligible=no\n' \
+  >"$TMP/resume-bad-revision/attempt.txt"
+printf 'x\n' >"$TMP/resume-bad-revision/app-image-refs.txt"
+printf '{}\n' >"$TMP/resume-bad-revision/database-contract-pins.json"
+run_phase resumed-bad-revision resume "RESUME_FROM=$TMP/resume-bad-revision" ATTEMPT=resumed-bad-revision
+is "a source with a malformed candidate revision is refused" "$(cat "$TMP/resumed-bad-revision.rc")" "2"
+has "and names the malformed provenance" "valid candidate revision" "$TMP/resumed-bad-revision.out"
+not_exists "and creates no attempt" "$TMP/resumed-bad-revision.logs/attempt.txt"
 
 printf '\nscenario: independent Kafka credential observations fail closed\n'
 for mode in denied missing; do
@@ -2249,6 +2425,21 @@ refused missing-secret-refusal "a falsely successful app-secret specimen blocks 
 is "the default row observes all four Kafka consumers" \
   "$(jq '.consumers | length' "$TMP/ok.logs/kafka-delivery.json")" "4"
 lacks "credential values never enter state evidence" "qual-secret" "$TMP/ok.logs/state/cloud.tfstate"
+
+
+printf '\nscenario: TypeScript units are recognized from candidate-relative addresses\n'
+mkdir -p "$TMP/ts-selection/app/demo_ts/order_svc"
+: >"$TMP/ts-selection/app/demo_ts/order_svc/Dockerfile"
+if ( export APP_BUILD_CONTEXT="$TMP/ts-selection" APP_UNITS=order_svc; source "$REPO/internal/qualification/lib/shared.sh" >/dev/null 2>&1; selects_typescript ); then
+  ok "candidate-relative TypeScript addresses select the language"
+else
+  no "candidate-relative TypeScript addresses select the language" "not selected" "selected"
+fi
+if ( export APP_BUILD_CONTEXT="$TMP/ts-selection" APP_UNITS=order_svc; source "$REPO/internal/qualification/lib/shared.sh" >/dev/null 2>&1; [ "$(app_unit_addresses)" = "demo_ts/order_svc" ] ); then
+  ok "the candidate address is candidate-relative"
+else
+  no "the candidate address is candidate-relative" "wrong address" "demo_ts/order_svc"
+fi
 
 printf '\n'
 printf 'PASSED=%d FAILED=%d EXIT=%d\n' "$pass" "$fail" "$([ "$fail" -gt 0 ] && echo 1 || echo 0)"

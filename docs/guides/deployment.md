@@ -113,8 +113,22 @@ sol plan prod/aws/us-east-1                     # full target preview; nothing i
 sol deploy prod/aws/us-east-1                   # reconcile infrastructure and workloads
 ```
 
-- `sol plan` previews the existing target Terraform roots, authorization, and workload changes.
-  Cluster and CRD prerequisites are reported as explicit deferrals when they are not yet present.
+- `sol plan` previews the existing target Terraform roots, authorization, and workload changes,
+  and prints the same workload/HTTP-route/gateway/trigger/identity/permission transition the
+  deploy will use. It supports Kubernetes, serverless and mixed targets, never prompts and never
+  mutates. `sol plan <target> --out plan.json` persists the transition.
+- `sol deploy` prints that transition first. Destructive changes — removing a workload, route,
+  gateway or scheduled trigger, or replacing a trigger/route — require confirmation; an
+  interactive run asks, and a noninteractive run fails closed unless `--yes` is passed. The
+  plan is derived from Sol's release records and serverless inventory, not from Terraform, and
+  the operations it shows are the ones the same deploy reconciliation executes.
+- `sol deploy <target> --plan plan.json` applies a reviewed transition only when the transition
+  recomputed at apply time is identical to the saved plan. A stale plan, a different target, or a
+  plan produced while ownership was unknown is refused before workload mutation. Destructive
+  confirmation still applies. Mixed-target plans persist serverless and Kubernetes components;
+  both are validated against current ownership state before either mutates. Mixed apply is not
+  atomic: serverless is reconciled first, and a later Kubernetes failure is reported as a
+  partial apply that is not automatically rolled back; re-run the same reviewed plan to converge.
 - `sol deploy` applies fresh Terraform plans for the existing roots, verifies the platform, then
   reconciles configured authorization, workloads, and removals. A service removed from the
   declarations is removed from the cluster only while its live object's UID still matches the UID
@@ -125,8 +139,10 @@ sol deploy prod/aws/us-east-1                   # reconcile infrastructure and w
 - `sol deploy` re-applies every declared workload, but each workload carries its own immutable
   identity; changing one workload's image or configuration does not change the Pod template of an
   unchanged one, so it does not roll out.
-- Target teardown is `sol destroy <target>`. It does
-  not remove the durable installation; use `sol uninstall` for that separate scope.
+- Target teardown is `sol destroy <target>`. `--apply` prints a Destruction plan before deleting
+  released workloads, serverless functions, HTTP routes, gateways and triggers, then reconciles
+  the target toward empty. It does not remove the durable installation; use `sol uninstall` for
+  that separate scope.
 - Add workspace Terraform under `sol/terraform/<provider>/{cluster,platform}`. It joins the
   matching existing root and state; see the
   [substrate reference](../reference/substrate.md#workspace-owned-terraform) for the stable
@@ -239,12 +255,24 @@ closed if it is not effective.
 infers a destination from the branch or the event (DEC-016). Workload secret values are never held
 by CI (FEAT-053). Seed Sol-owned values from a secret source through stdin, for example:
 `your-secret-tool get payment-api-key | sol secret set "$SOL_TARGET" payments/charge_svc/PAYMENT_API_KEY --from-stdin`.
-Database access needs no CI step: a unit that declares `uses: [app_db]` reads the target's
-`<target>-dml-creds` class Secret, and the migration Job reads `<target>-ddl-creds`, both delivered
-by the deploy from the target's binding — never from an operator-held `POSTGRES_URL`.
+`sol secret set` uses the target's provisioner/operator identity, not the deploy identity: it creates
+the provider authority container on first write and adds a version. Seed a newly declared key before
+the `authorize` job runs for it — the authorization root attaches resource-level IAM to an existing
+GCP secret, and the deploy verifies the authority before applying a workload.
+
+On a durable AWS/GCP target the value is authoritative in AWS Secrets Manager or GCP Secret Manager
+and is mounted into the workload as a file at `/var/run/sol/secrets/<KEY>`; no Kubernetes Secret
+mirrors it. On a local target it stays in the unit's Kubernetes Secret. Applications read the value
+through `Sol_runtime.secret KEY` (file first, then the environment variable), so existing
+environment-based consumption keeps working. Database access needs no CI step: a unit that declares
+`uses: [app_db]` reads the target's `<target>-dml-creds` class Secret, and the migration Job reads
+`<target>-ddl-creds`, both delivered by the deploy from the target's binding — never from an
+operator-held `POSTGRES_URL`. The generated DDL/DML passwords are authoritative in the provider store
+and a deploy is a repair, not a rotation.
+
 Every required key has an explicit `sol` or `external` authority mapping in the target declaration.
-Sol-owned values live in that unit's Kubernetes Secret. For an external key, declare a namespaced
-`SecretStore` and remote key under the same unit, for example:
+For an external key, declare a namespaced `SecretStore` and remote key under the same unit, for
+example:
 
 ```yaml
 production:
@@ -294,6 +322,27 @@ The generated workflow ships the direct form, with one `--image-ref` per service
 replace the deploy step with `sol deploy --emit-to`; the
 `platform/cloud/delivery/argocd/application.yaml` `Application` reconciles what it writes, and
 the rendered inputs are the same.
+
+### Provider secret identities
+
+The identity that runs `sol secret set` writes provider authority; the deploy identity only
+reads it and writes the PostgreSQL password record. Keep them distinct.
+
+- **AWS.** The generated provisioner policy manages `sol/*/units/*` and
+  `sol/*/databases/*` (create, tag, put, delete, list). The generated deploy policy reads
+  those paths and may `PutSecretValue` only under `sol/*/databases/*`. Workload roles are
+  narrowed per unit by the authorization root.
+- **GCP.** Sol does not create the project's deploy/provisioner service accounts. Grant the
+  provisioning/operator identity the Secret Manager permissions it needs to create,
+  delete, describe, list and add versions under the target's `sol-<env>-<target>-` prefix.
+  Grant the deploy service account `roles/secretmanager.secretAccessor` on that prefix and
+  `roles/secretmanager.secretVersionManager` on `sol-<env>-<target>-databases-*` so it can
+  record the PostgreSQL authority. The reconciler service account only sets IAM on the
+  declared secrets.
+- **Cluster add-ons.** AWS installs the `aws-secrets-store-csi-driver-provider` EKS
+  add-on; GKE enables the Secret Manager add-on with a two-minute rotation interval and
+  requires `secretmanager.googleapis.com`. Both use the workload's own identity: EKS Pod
+  Identity or GCP Workload Identity.
 
 ## 6. What you bring, and what Sol brings
 

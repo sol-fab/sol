@@ -13,6 +13,12 @@ let grant unit capability resource = { Sol_cli_authorization.unit; capability; r
 let stripe = grant "payments-api" "secret" "stripe"
 let legacy = grant "payments-api" "secret" "legacy"
 
+(* A secret grant is unit-qualified: two units that declare the same key must not share
+   one provider secret. *)
+let qualified unit key =
+  grant unit "secret" (Printf.sprintf "units/payments/%s/%s" unit key)
+;;
+
 let write_file path content =
   Result.get_ok (Sol_cli_fs.mkdir_p (Filename.dirname path));
   let oc = open_out path in
@@ -73,7 +79,26 @@ let test_desired_is_every_declared_secret_of_every_unit () =
     let model = model [ workload ~keys:[ "stripe"; "legacy" ] "payments-api" ] in
     match Sol_cli_authorization_reconcile.desired model with
     | Error message -> Windtrap.fail message
-    | Ok grants -> check_grants "one grant per declared secret" [ stripe; legacy ] grants)
+    | Ok grants ->
+      check_grants
+        "one grant per declared secret"
+        [ qualified "payments-api" "stripe"; qualified "payments-api" "legacy" ]
+        grants)
+;;
+
+let test_desired_refuses_iam_wildcards () =
+  in_temp_dir (fun () ->
+    List.iter
+      (fun key ->
+         let model = model [ workload ~keys:[ key ] "payments-api" ] in
+         match Sol_cli_authorization_reconcile.desired model with
+         | Ok _ -> Windtrap.failf "grant resource %S was accepted" key
+         | Error message ->
+           check_bool
+             (Printf.sprintf "the refusal names %S" key)
+             true
+             (Sol_cli_string.contains ~needle:key message))
+      [ "*"; "FOO*"; "FOO?"; "A/B"; "" ])
 ;;
 
 let test_desired_spans_the_whole_workspace () =
@@ -89,7 +114,7 @@ let test_desired_spans_the_whole_workspace () =
     | Ok grants ->
       check_grants
         "every unit is covered"
-        [ stripe; grant "checkout-api" "secret" "stripe" ]
+        [ qualified "payments-api" "stripe"; qualified "checkout-api" "stripe" ]
         grants)
 ;;
 
@@ -304,6 +329,13 @@ let target ?(fields = []) provider =
   ; kubeconfig = None
   ; terraform_var_file = None
   ; observability_backend = None
+  ; observability_logs_url = None
+  ; observability_logs_username = None
+  ; observability_logs_password_env = None
+  ; observability_metrics_url = None
+  ; observability_metrics_username = None
+  ; observability_metrics_password_env = None
+  ; observability_traces_url = None
   ; destroy_retention = None
   ; alert_receiver_type = None
   ; alert_receiver_url = None
@@ -471,6 +503,10 @@ let%test "grants: the desired set is every declared secret of every unit" =
   test_desired_is_every_declared_secret_of_every_unit ()
 ;;
 
+let%test "grants: IAM wildcards cannot become secret grants" =
+  test_desired_refuses_iam_wildcards ()
+;;
+
 let%test "grants: desired spans the whole workspace, never a scope" =
   test_desired_spans_the_whole_workspace ()
 ;;
@@ -548,3 +584,83 @@ let%test "grants: a deploy with no declarations records no grants" =
 let%test "grants: the fence root needs the reconciler trust principal" =
   test_fence_vars_require_the_trust_principal ()
 ;;
+
+let test_external_resource_capabilities () =
+  check_string
+    "queue publishes"
+    "message.publish"
+    (Sol_cli_grant.capability_to_string Sol_cli_grant.Message_publish);
+  check_string
+    "queue subscribes"
+    "message.subscribe"
+    (Sol_cli_grant.capability_to_string Sol_cli_grant.Message_subscribe);
+  check_string
+    "object reads"
+    "object.read"
+    (Sol_cli_grant.capability_to_string Sol_cli_grant.Object_read);
+  check_string
+    "object writes"
+    "object.write"
+    (Sol_cli_grant.capability_to_string Sol_cli_grant.Object_write);
+  Windtrap.equal
+    (Windtrap.list Windtrap.string)
+    ~msg:"queue resource capabilities"
+    [ "message.publish"; "message.subscribe" ]
+    (List.map
+       Sol_cli_grant.capability_to_string
+       (Sol_cli_grant.resource_capabilities "queue"));
+  Windtrap.equal
+    (Windtrap.list Windtrap.string)
+    ~msg:"object-store resource capabilities"
+    [ "object.read"; "object.write" ]
+    (List.map
+       Sol_cli_grant.capability_to_string
+       (Sol_cli_grant.resource_capabilities "object_store"))
+;;
+
+let%test "external resource capabilities" = test_external_resource_capabilities ()
+
+let test_function_invoke_capability () =
+  check_string
+    "function invoke capability"
+    "function.invoke"
+    (Sol_cli_grant.capability_to_string Sol_cli_grant.Function_invoke);
+  let requirement = Sol_cli_grant.invoke_requirement "daily-report_fn" in
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"invocation requirement resource"
+    "daily-report_fn"
+    requirement.resource;
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"invocation requirement capability"
+    "function.invoke"
+    (Sol_cli_grant.capability_to_string requirement.capability)
+;;
+
+let%test "function invoke capability" = test_function_invoke_capability ()
+
+let test_scheduler_unit_json () =
+  let json =
+    Sol_cli_grant.scheduler_unit_to_json
+      { Sol_cli_grant.unit = "payments/daily_report_fn"
+      ; function_name = "daily-report-fn"
+      }
+  in
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"scheduler unit"
+    "payments/daily_report_fn"
+    (match Sol_cli_json.field [ "unit" ] json with
+     | `String value -> value
+     | _ -> "");
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"scheduler function"
+    "daily-report-fn"
+    (match Sol_cli_json.field [ "function_name" ] json with
+     | `String value -> value
+     | _ -> "")
+;;
+
+let%test "scheduler unit JSON" = test_scheduler_unit_json ()

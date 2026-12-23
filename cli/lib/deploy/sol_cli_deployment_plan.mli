@@ -58,8 +58,10 @@ type service_spec =
   ; build_secret_keys : string list
   ; volumes : Sol_cli_toml.volume list
   ; schedule : string option
+  ; schedule_timezone : string option
   ; scheduled_concurrency : Sol_cli_toml.scheduled_concurrency
   ; backoff_limit : int
+  ; http : Sol_cli_toml.http_trigger option
   ; replicas : int
   ; availability : Sol_cli_availability.t
   ; consumes_kafka : bool
@@ -205,6 +207,15 @@ val primitive_of_string : string -> (primitive, string) result
 val effective_rollout_strategy : service_spec -> effective_rollout_strategy
 val effective_rollout_strategy_to_string : effective_rollout_strategy -> string
 
+(** A [-fn] with an HTTP trigger is a long-running HTTP workload, not a run-once
+    CronJob. This is the one predicate applying/deployment code uses to choose the
+    Kubernetes object and readiness semantics. *)
+val is_http_function : service_spec -> bool
+
+(** Public HTTP functions form one Kubernetes API: they must share [ingress_host]
+    and may not claim the same route path. *)
+val validate_public_http_routes : service_spec list -> (unit, plan_error) result
+
 (** Whether a declared service's [uses] names one specific resource. The database setup
     step asks this, rather than the type form, so an externally bound database's consumers
     are not written a Sol credential: only the Sol-provisioned resource's consumers are. *)
@@ -258,6 +269,7 @@ val of_services_result
   -> ?target:string
   -> database:Sol_cli_resource_binding.postgres
   -> ?kafka:Sol_cli_resource_binding.kafka
+  -> ?telemetry_env:(string * string) list
   -> Sol_cli_manifest.service list
   -> (t, plan_error) result
 

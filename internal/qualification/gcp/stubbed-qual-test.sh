@@ -4,12 +4,19 @@
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 TMP="$(mktemp -d)"
+export TF_VAR_grafana_oidc_client_id=self-test
+export TF_VAR_grafana_oidc_client_secret=self-test
 # The assertion semantics are shared with the other provider; this suite supplies
 # only its own helpers and its own test cases.
 # shellcheck source=/dev/null
 source "$REPO/internal/qualification/common.sh"
 export ATTEMPT="${ATTEMPT:-qual-self-test}"
 export TARGET="${TARGET:-qual/gcp/us-central1}"
+# This suite has no real cluster. The harness defaults to waiting 30 minutes for
+# cluster credentials; a stubbed run that reaches that waiter would hang CI for the
+# whole wait. Cases that exercise the waiter override these explicitly.
+export CLUSTER_WAIT_TIMEOUT_S="${CLUSTER_WAIT_TIMEOUT_S:-15}"
+export CLUSTER_KUBECONFIG_POLL_S="${CLUSTER_KUBECONFIG_POLL_S:-1}"
 
 # Run the harness from a scratch root so the database-contract verifier can be a
 # stub, exactly as the AWS row's test does. The harness resolves everything from
@@ -208,7 +215,11 @@ case "$1" in
         printf 'Kafka: delivered the managed credential to target-kafka-creds in pluto-comms, pluto-payments.\n'
         printf 'The environment for %s is reconciled.\n' "$2"
         if [ "${STUB_NO_PENDING_ARTIFACTS:-0}" != "1" ]; then
-          printf 'Deployment incomplete.\n'
+          if [ "${STUB_MIGRATION_GATE:-0}" = "1" ]; then
+            printf 'error: the required migration set is not applied. Missing: 001_notifications\n'
+          else
+            printf 'Deployment incomplete.\n'
+          fi
         fi
       fi
       [ "${STUB_APPLY_RC:-0}" = "0" ]
@@ -280,6 +291,7 @@ cat >"$TMP/bin/gcloud" <<'STUB'
 printf 'gcloud %s\n' "$*" >>"$ARGV_LOG"
 case "${1:-} ${2:-}" in
   "auth configure-docker") exit 0 ;;
+  "auth print-access-token") printf 'stub-publisher-token\n'; exit 0 ;;
 esac
 # A teardown destination probe runs *before* the cluster is destroyed, so it must be
 # able to observe a live cluster in a fixture whose post-teardown inventory observes
@@ -351,7 +363,7 @@ case "$*" in
     printf '{"name":"us-central1","quotas":[{"metric":"CPUS","limit":200.0,"usage":22.0},'
     printf '{"metric":"DISKS_TOTAL_GB","limit":4096.0,"usage":0.0},'
     printf '{"metric":"SSD_TOTAL_GB","limit":%s,"usage":%s}]}\n' \
-      "${STUB_SSD_LIMIT:-500}" "${STUB_SSD_USAGE:-100}"
+      "${STUB_SSD_LIMIT:-500}" "${STUB_SSD_USAGE:-0}"
     exit 0 ;;
   *"dns managed-zones list"*)     printf '[{"name":"qual-gcp-sol-fab-dev","dnsName":"qual-gcp.sol-fab.dev.","visibility":"public"}]\n'; exit 0 ;;
   *"dns managed-zones describe"*) printf "qual-gcp-sol-fab-dev\n"; exit 0 ;;
@@ -707,6 +719,30 @@ case "$*" in
     fi
     printf 'Error from server (NotFound): namespaces "%s" not found\n' "$ns" >&2
     exit 1
+    ;;
+  *" get deployments,statefulsets,daemonsets,jobs,cronjobs,pods "*)
+    ns=""
+    prev=""
+    for a in $*; do
+      [ "$prev" = "-n" ] && ns="$a"
+      prev="$a"
+    done
+    if [ "${STUB_COLD_NAMESPACE_WORKLOAD:-}" = "$ns" ]; then
+      printf 'deployment.apps/orders-svc\n'
+    fi
+    exit 0
+    ;;
+  *" get configmaps "*)
+    ns=""
+    prev=""
+    for a in $*; do
+      [ "$prev" = "-n" ] && ns="$a"
+      prev="$a"
+    done
+    if [ "${STUB_COLD_NAMESPACE_RELEASE:-}" = "$ns" ]; then
+      printf 'configmap/sol-release-current-pluto\n'
+    fi
+    exit 0
     ;;
   *"config current-context"*)
     printf '%s\n' "${STUB_CA_CONTEXT-ca-observer-selected}"
@@ -1109,8 +1145,12 @@ run_case() {
   local -a le_env=(LE_EMAIL=test@example.com)
   if [ "${OMIT_LE_EMAIL:-0}" = "1" ]; then le_env=(); fi
   env ALLOW_CANONICAL=1 SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" CLUSTER=test-cluster \
-    IMPERSONATOR=user:test@example.com "${le_env[@]}" \
+    IMPERSONATOR=user:test@example.com PUBLISHER_SERVICE_ACCOUNT=publisher@sol-qualification.iam.gserviceaccount.com "${le_env[@]}" \
     PROJECT=sol-qualification REGION=us-central1 \
+    CLUSTER_ENDPOINT_CIDR=203.0.113.0/24 \
+    ALERT_RECEIVER_TYPE=webhook ALERT_RECEIVER_URL=https://receiver.example.invalid/hook \
+    ALERT_OWNER="Qualification Test" ALERT_RUNBOOK_URL=https://example.invalid/runbook \
+    NODE_FAILURE_HEADROOM_NODES=1 \
     SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" \
     GCP_CA_OBSERVER_PRINCIPAL=gcp:qualifier@sol-qualification.iam.gserviceaccount.com \
     GCP_CA_OBSERVER_SOURCE_KUBECONFIG="$REPO/internal/qualification/gcp/fixtures/kubeconfig-gcloud-real.yaml" \
@@ -1171,7 +1211,12 @@ run_case_without_a_phase() {
   fi
   env ALLOW_CANONICAL=1 SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" CLUSTER=test-cluster \
     IMPERSONATOR=user:test@example.com LE_EMAIL=test@example.com \
+    PUBLISHER_SERVICE_ACCOUNT=publisher@sol-qualification.iam.gserviceaccount.com \
     PROJECT=sol-qualification REGION=us-central1 \
+    CLUSTER_ENDPOINT_CIDR=203.0.113.0/24 \
+    ALERT_RECEIVER_TYPE=webhook ALERT_RECEIVER_URL=https://receiver.example.invalid/hook \
+    ALERT_OWNER="Qualification Test" ALERT_RUNBOOK_URL=https://example.invalid/runbook \
+    NODE_FAILURE_HEADROOM_NODES=1 \
     SOL_QUALIFICATION_CA="$TMP/bin/qualification_database_ca" \
     GCP_CA_OBSERVER_PRINCIPAL=gcp:qualifier@sol-qualification.iam.gserviceaccount.com \
     GCP_CA_OBSERVER_SOURCE_KUBECONFIG="$REPO/internal/qualification/gcp/fixtures/kubeconfig-gcloud-real.yaml" \
@@ -1211,7 +1256,7 @@ lacks "no destroy on the success path (the delegation boundary keeps the substra
 lacks "the cloud phase never runs an application deploy" "migrate apply" "$TMP/cloud-ok.argv"
 has "the target is written for the run" "cluster_name" "$TARGET_FILE"
 has "the generated target asks for TLS, which DEC-055 made installable on GCP" "cluster_issuer: letsencrypt-staging" "$TARGET_FILE"
-lacks "the cloud target selects no profile, so this row makes no profile claim" "profile:" "$TARGET_FILE"
+has "the cloud target selects the production profile" "profile: production-single-region" "$TARGET_FILE"
 has "the cloud target declares the durable shape it does not derive from a profile" "shape: durable" "$TARGET_FILE"
 has "the cloud target declares the app database the enabled units use" "app_db:" "$TARGET_FILE"
 has "and the events resource" "events: {}" "$TARGET_FILE"
@@ -1262,13 +1307,27 @@ has "the cold-start boundary covers every candidate-derived namespace" \
   "boundary_namespaces: pluto-comms pluto-demo-ts pluto-payments" \
   "$TMP/cloud-ok.logs/cold-start-namespaces.txt"
 
-printf '\nscenario: a namespace present before its artifacts is UNKNOWN, never a pass\n'
+printf '\nscenario: a present but empty substrate namespace is not a moved workload\n'
 run_cloud_case coldworkload STUB_COLD_NAMESPACE_PRESENT=pluto-demo-ts
-is "a present declared namespace fails the cloud phase" "$(cat "$TMP/coldworkload.rc")" "1"
-has "recording it as PRESENT" \
-  "cold-start-namespace: pluto-demo-ts PRESENT" "$TMP/coldworkload.logs/cold-start-namespaces.txt"
-has "and the boundary is UNKNOWN, never a pass" \
-  "UNKNOWN, never a pass" "$TMP/coldworkload.out"
+is "a present empty namespace passes the cold boundary" "$(cat "$TMP/coldworkload.rc")" "0"
+has "recording it as present-but-empty" \
+  "cold-start-namespace: pluto-demo-ts PRESENT_EMPTY" "$TMP/coldworkload.logs/cold-start-namespaces.txt"
+lacks "and never as a workload" \
+  "cold-start-namespace: pluto-demo-ts PRESENT_WORKLOAD" "$TMP/coldworkload.logs/cold-start-namespaces.txt"
+
+printf '\nscenario: a present namespace holding a workload fails the cold boundary\n'
+run_cloud_case coldworkload-present STUB_COLD_NAMESPACE_PRESENT=pluto-demo-ts STUB_COLD_NAMESPACE_WORKLOAD=pluto-demo-ts
+is "a workload in a present namespace fails the cloud phase" "$(cat "$TMP/coldworkload-present.rc")" "1"
+has "recording the workload" \
+  "cold-start-namespace: pluto-demo-ts PRESENT_WORKLOAD" "$TMP/coldworkload-present.logs/cold-start-namespaces.txt"
+has "and saying a workload moved" \
+  "moved a workload" "$TMP/coldworkload-present.out"
+
+printf '\nscenario: a present namespace holding a release record fails the cold boundary\n'
+run_cloud_case coldrelease STUB_COLD_NAMESPACE_PRESENT=pluto-payments STUB_COLD_NAMESPACE_RELEASE=pluto-payments
+is "a release record in a present namespace fails the cloud phase" "$(cat "$TMP/coldrelease.rc")" "1"
+has "recording the release" \
+  "cold-start-namespace: pluto-payments PRESENT_RELEASE" "$TMP/coldrelease.logs/cold-start-namespaces.txt"
 
 printf '\nscenario: a refused namespace read is UNKNOWN, never absence\n'
 run_cloud_case coldforbidden STUB_COLD_NAMESPACE_FORBIDDEN=pluto-comms
@@ -1345,6 +1404,15 @@ is "prepare refuses when the binding cannot be recorded" "$(cat "$TMP/unrecorded
 has "and names the evidence file it could not write" \
   "prepare: the candidate binding could not be recorded (candidate-binding.txt)" "$TMP/unrecorded.out"
 
+
+printf '\nscenario: the production app target omits the probes\n'
+run_case target-probes prepare
+lacks "the cloud target does not select probe_fn" "probe_fn" "$TMP/target-probes.logs/profile-target.yml"
+lacks "the cloud target does not select probe_ts_fn" "probe_ts_fn" "$TMP/target-probes.logs/profile-target.yml"
+run_case app-target-probes app
+lacks "the app target does not select probe_fn" "probe_fn" "$TMP/app-target-probes.logs/profile-target.yml"
+lacks "the app target does not select probe_ts_fn" "probe_ts_fn" "$TMP/app-target-probes.logs/profile-target.yml"
+
 printf '\nscenario: a spent attempt refuses a second application run\n'
 # The CA evidence store admits one verdict per instance per attempt on every provider;
 # the guard is the phase's, so GCP gets the same refusal AWS had.
@@ -1360,8 +1428,14 @@ has "and the promotion-eligible path" "restart the whole row" "$TMP/spent.out"
 printf '\nscenario: a cold deploy that did not refuse at the artifact gate fails\n'
 run_cloud_case cloud-no-gate STUB_NO_PENDING_ARTIFACTS=1
 is "the cloud phase fails without the artifact-gate refusal" "$(cat "$TMP/cloud-no-gate.rc")" "1"
-has "and says it did not refuse at the artifact gate" \
-  "did not refuse at the artifact gate" "$TMP/cloud-no-gate.out"
+has "and says it did not stop at the artifact or migration gate" \
+  "did not stop at the artifact or migration gate" "$TMP/cloud-no-gate.out"
+
+printf '\nscenario: a cold deploy may stop at the migration gate before the app phase\n'
+run_cloud_case cloud-migration-gate STUB_MIGRATION_GATE=1
+is "the migration gate is a valid cold boundary" "$(cat "$TMP/cloud-migration-gate.rc")" "0"
+has "and the run names the migration refusal" \
+  "required migration set is not applied" "$TMP/cloud-migration-gate.logs/cloud-apply.log"
 
 printf '\nscenario: managed credential failure is never repaired by qualification\n'
 expect_failure "credential initialization failure blocks the row" run_case credential-boundary cloud STUB_APPLY_CREDENTIAL_MISSING=1
@@ -1513,6 +1587,11 @@ is "the app phase exits 0 when every step succeeds" "$(cat "$TMP/app-ok.rc")" "0
 # itself an app-phase failure; authentication is established behaviorally by the transaction.
 # What must fail closed is an unreadable delivered credential Secret or a consumer that points
 # at a different Secret.
+
+printf '\nscenario: the production bootstrap may stop at the artifact gate\n'
+STUB_STATE_WITH_OUTPUTS=1 PRESEED_CREDENTIALS=1 STUB_APPLY_RC=1 run_app_case app-artifact-gate
+is "the app phase accepts an artifact-gate bootstrap refusal" "$(cat "$TMP/app-artifact-gate.rc")" "0"
+
 printf '\nscenario: an unreadable delivered credential refuses the app phase\n'
 STUB_STATE_WITH_OUTPUTS=1 PRESEED_CREDENTIALS=1 STUB_KAFKA_DELIVERY=denied run_app_case app-kafka-denied
 is "the app phase refuses an unreadable delivery" "$(cat "$TMP/app-kafka-denied.rc")" "1"
@@ -1528,9 +1607,9 @@ cp "$TMP/bin/curl" "$TMP/bin/curl.transaction"
 mv "$TMP/bin/curl.delegation" "$TMP/bin/curl"
 cp "$TMP/bin/curl" "$TMP/bin/curl.delegation"
 has "it builds each image from that service's own Dockerfile" \
-  "docker build -f $TMP/app-ok.logs/app-build-context/app/payments/orders_svc/Dockerfile" "$DOCKER_LOG"
+  "docker build --platform linux/amd64 --provenance=false --sbom=false -f $TMP/app-ok.logs/app-build-context/app/payments/orders_svc/Dockerfile" "$DOCKER_LOG"
 has "including the TypeScript namespace's service from its own Dockerfile" \
-  "docker build -f $TMP/app-ok.logs/app-build-context/app/demo_ts/order_svc/Dockerfile" "$DOCKER_LOG"
+  "docker build --platform linux/amd64 --provenance=false --sbom=false -f $TMP/app-ok.logs/app-build-context/app/demo_ts/order_svc/Dockerfile" "$DOCKER_LOG"
 has "and builds from the candidate revision's context, not the checkout" \
   " $TMP/app-ok.logs/app-build-context" "$DOCKER_LOG"
 present "$TMP/app-ok.logs/candidate-binding.txt" \
@@ -1640,7 +1719,7 @@ has "the run identity records the bundle version" \
   "sol_version: $VERSION" "$TMP/app-ok.logs/sol-identity.txt"
 has "and the bundle's digest-pinned migration runner" \
   "migration_runner_image: $RUNNER" "$TMP/app-ok.logs/sol-identity.txt"
-lacks "the app target selects no profile, so the row claims none of its guarantees" "profile:" "$TARGET_FILE"
+has "the app target selects the production profile" "profile: production-single-region" "$TARGET_FILE"
 has "the app target declares the durable shape it does not derive from a profile" \
   "shape: durable" "$TARGET_FILE"
 lacks "the target does not compete with the Kafka binding authority" \
@@ -2595,7 +2674,12 @@ run_case_closed_stdout() {
   rm -rf "$LOG_DIR"
   env ALLOW_CANONICAL=1 SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" CLUSTER=test-cluster \
     IMPERSONATOR=user:test@example.com LE_EMAIL=test@example.com \
+    PUBLISHER_SERVICE_ACCOUNT=publisher@sol-qualification.iam.gserviceaccount.com \
     PROJECT=sol-qualification REGION=us-central1 \
+    CLUSTER_ENDPOINT_CIDR=203.0.113.0/24 \
+    ALERT_RECEIVER_TYPE=webhook ALERT_RECEIVER_URL=https://receiver.example.invalid/hook \
+    ALERT_OWNER="Qualification Test" ALERT_RUNBOOK_URL=https://example.invalid/runbook \
+    NODE_FAILURE_HEADROOM_NODES=1 \
     PATH="$TMP/bin:$PATH" "$@" \
     "$HARNESS" "$sub" 2>"$TMP/$name.err" | true
   local -a codes=("${PIPESTATUS[@]}")
@@ -2622,7 +2706,12 @@ run_case_sigterm() {
   rm -rf "$LOG_DIR"
   env ALLOW_CANONICAL=1 SOL_INSTALL="$INSTALL" SOL_CANDIDATE="${SOL_CANDIDATE-$INSTALL/candidate.json}" CLUSTER=test-cluster \
     IMPERSONATOR=user:test@example.com LE_EMAIL=test@example.com \
+    PUBLISHER_SERVICE_ACCOUNT=publisher@sol-qualification.iam.gserviceaccount.com \
     PROJECT=sol-qualification REGION=us-central1 \
+    CLUSTER_ENDPOINT_CIDR=203.0.113.0/24 \
+    ALERT_RECEIVER_TYPE=webhook ALERT_RECEIVER_URL=https://receiver.example.invalid/hook \
+    ALERT_OWNER="Qualification Test" ALERT_RUNBOOK_URL=https://example.invalid/runbook \
+    NODE_FAILURE_HEADROOM_NODES=1 \
     PATH="$TMP/bin:$PATH" "$@" \
     "$HARNESS" cloud >"$TMP/$name.out" 2>&1 &
   local run_pid=$! waited=0
@@ -2972,6 +3061,15 @@ done
 STUB_STATE_WITH_OUTPUTS=1 PRESEED_CREDENTIALS=1 run_app_case app-secret-false-success STUB_SECRET_PROBE_RC=0
 is "false success of a missing application secret fails qualification" "$(cat "$TMP/app-secret-false-success.rc")" "1"
 lacks "captured state metadata excludes database credentials" "qual-secret" "$TMP/app-ok.logs/state/cloud.tfstate"
+
+
+run_case cluster-name-too-long prepare CLUSTER=sol-qual-v01-gcp-1
+is "a cluster name whose derived service-account id exceeds 30 characters is refused" "$(cat "$TMP/cluster-name-too-long.rc")" "2"
+if grep -qF "30-character limit allows at most 17" "$TMP/cluster-name-too-long.out"; then
+  ok "the refusal names the derived-id limit"
+else
+  no "the refusal names the derived-id limit" "missing message" "30-character limit allows at most 17"
+fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 if [ "$fail" != "0" ]; then

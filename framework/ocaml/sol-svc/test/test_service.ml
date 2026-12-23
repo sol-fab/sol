@@ -75,16 +75,36 @@ let with_server_obs env ~sw f =
       | _ -> ())
 ;;
 
-let http_call env ~sw ~port ~meth ~path ?(headers = []) ?(body = "") () =
+let http_call_with_headers
+      ?(request_close = true)
+      env
+      ~sw
+      ~port
+      ~meth
+      ~path
+      ?(headers = [])
+      ?(body = "")
+      ()
+  =
   let client = Cohttp_eio.Client.make ~https:None env#net in
   let uri = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d%s" port path) in
-  let hdrs = Http.Header.of_list (("connection", "close") :: headers) in
+  let hdrs =
+    Http.Header.of_list
+      ((if request_close then [ "connection", "close" ] else []) @ headers)
+  in
   let body_val = if body = "" then None else Some (Cohttp_eio.Body.of_string body) in
   let resp, resp_body =
     Cohttp_eio.Client.call client ~sw ~headers:hdrs ?body:body_val meth uri
   in
   let status = Http.Status.to_int (Http.Response.status resp) in
   let body_str = Eio.Buf_read.(parse_exn take_all) resp_body ~max_size:65536 in
+  status, body_str, Http.Response.headers resp
+;;
+
+let http_call env ~sw ~port ~meth ~path ?(headers = []) ?(body = "") () =
+  let status, body_str, _ =
+    http_call_with_headers env ~sw ~port ~meth ~path ~headers ~body ()
+  in
   status, body_str
 ;;
 
@@ -190,6 +210,26 @@ let test_handler_exception env () =
     let s2, _ = http_call env ~sw ~port ~meth:`GET ~path:"/ok" () in
     Windtrap.equal Windtrap.int ~msg:"server still up" 200 s2;
     Promise.resolve stop_r ())
+;;
+
+let test_every_response_closes_the_connection env () =
+  Switch.run (fun sw ->
+    with_server env ~sw (fun port ->
+      let _status, _body, headers =
+        http_call_with_headers
+          ~request_close:false
+          env
+          ~sw
+          ~port
+          ~meth:`GET
+          ~path:"/hello"
+          ()
+      in
+      Windtrap.equal
+        (Windtrap.option Windtrap.string)
+        ~msg:"a response with an unread/absent body closes the connection"
+        (Some "close")
+        (Http.Header.get headers "connection")))
 ;;
 
 let test_external_stop_on_listen env () =
@@ -371,6 +411,86 @@ let test_external_stop_is_prompt env () =
     (elapsed < 1.5)
 ;;
 
+let test_parameter_names_do_not_make_distinct_routes env () =
+  let module H = struct
+    let routes =
+      [ Route.external_ (Route.get "/orders/:id" (fun _ -> Response.ok "first"))
+      ; Route.external_ (Route.get "/orders/:order_id" (fun _ -> Response.ok "second"))
+      ]
+    ;;
+  end
+  in
+  let module S = Service.Make (H) in
+  let stop, stop_r = Promise.create () in
+  Promise.resolve stop_r ();
+  match S.run ~env ~port:0 ~stop ~shutdown_delay_s:0.0 ~drain_timeout_s:0.1 () with
+  | Error (`Config message) ->
+    Windtrap.is_true
+      ~msg:"the refusal names the semantic duplicate"
+      (Sol_runtime.contains_substring ~needle:"/orders" message)
+  | Ok () -> Windtrap.fail "two param-name variants were accepted as distinct routes"
+;;
+
+let test_error_response_consumes_unread_body env () =
+  Switch.run (fun sw ->
+    with_server env ~sw (fun port ->
+      let flow = Eio.Net.connect ~sw env#net (`Tcp (Eio.Net.Ipaddr.V4.loopback, port)) in
+      let smuggled = "GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" in
+      let request =
+        Printf.sprintf
+          "POST /missing HTTP/1.1\r\n\
+           Host: 127.0.0.1\r\n\
+           Content-Length: %d\r\n\
+           \r\n\
+           %s           GET /hello HTTP/1.1\r\n\
+           Host: 127.0.0.1\r\n\
+           Connection: close\r\n\
+           \r\n"
+          (String.length smuggled)
+          smuggled
+      in
+      Eio.Flow.copy_string request flow;
+      Eio.Flow.shutdown flow `Send;
+      let response = Eio.Buf_read.of_flow flow ~max_size:65536 |> Eio.Buf_read.take_all in
+      let rec count from total =
+        match String.index_from_opt response from 'H' with
+        | None -> total
+        | Some index ->
+          if
+            String.starts_with
+              ~prefix:"HTTP/1.1"
+              (String.sub response index (String.length response - index))
+          then count (index + 1) (total + 1)
+          else count (index + 1) total
+      in
+      let responses = count 0 0 in
+      Windtrap.equal
+        Windtrap.int
+        ~msg:"the unread error body was not parsed as a second request"
+        2
+        responses))
+;;
+
+let test_duplicate_routes_are_config_errors env () =
+  let module H = struct
+    let routes =
+      [ Route.external_ (Route.get "/x" (fun _ -> Response.ok "public"))
+      ; Route.get "/x" (fun _ -> Response.ok "internal")
+      ]
+    ;;
+  end
+  in
+  let module S = Service.Make (H) in
+  let stop, stop_r = Promise.create () in
+  Promise.resolve stop_r ();
+  match S.run ~env ~port:0 ~stop ~shutdown_delay_s:0.0 ~drain_timeout_s:0.1 () with
+  | Error (`Config message) ->
+    Windtrap.is_true
+      ~msg:"the refusal names the duplicate pattern"
+      (Sol_runtime.contains_substring ~needle:"/x" message)
+  | Ok () -> Windtrap.fail "a duplicate route was accepted"
+;;
+
 let test_malformed_port_is_config_error env () =
   with_env "PORT" "80800x" (fun () ->
     let module S = Service.Make (H) in
@@ -532,6 +652,55 @@ let test_boundary_turns_exceptions_into_500 _env () =
     (Service.For_testing.respond_or_500 (fun () -> Response.created "x")).Response.status
 ;;
 
+let test_auth_server_error_body_is_generic _env () =
+  let reported = ref [] in
+  let report_error ~operation ~exn =
+    reported := (operation, Printexc.to_string exn) :: !reported
+  in
+  let response =
+    Service.For_testing.dispatch
+      ~report_error
+      ~routes:[ Route.get "/internal" (fun _ -> Response.ok "secret") ]
+      (Http.Request.make ~meth:`GET "/internal")
+      (Cohttp_eio.Body.of_string "")
+  in
+  Windtrap.equal Windtrap.int ~msg:"auth failure is a 500" 500 response.Response.status;
+  Windtrap.equal
+    Windtrap.string
+    ~msg:"the body does not disclose configuration or IdP detail"
+    "Internal server error"
+    response.Response.body;
+  match !reported with
+  | [ (operation, message) ] ->
+    Windtrap.equal
+      Windtrap.string
+      ~msg:"authentication operation"
+      "authentication"
+      operation;
+    Windtrap.is_true
+      ~msg:"the detail is retained for operators"
+      (String.length message > 0)
+  | _ ->
+    Windtrap.failf
+      "expected one authentication diagnostic, got %d"
+      (List.length !reported)
+;;
+
+let test_jwks_cache_keeps_one_entry_per_url _env () =
+  Service.For_testing.reset_jwks_cache ();
+  let seed url =
+    Service.For_testing.seed_stale_jwks_cache ~url ~age_s:0.0 ~jwks:{|{"keys":[]}|}
+  in
+  seed "https://issuer.example/one";
+  seed "https://issuer.example/two";
+  Windtrap.equal
+    (Windtrap.list Windtrap.string)
+    ~msg:"both issuer URLs stay cached"
+    [ "https://issuer.example/one"; "https://issuer.example/two" ]
+    (Service.For_testing.cached_jwks_urls ());
+  Service.For_testing.reset_jwks_cache ()
+;;
+
 let test_reports_handler_failure _env () =
   let reported = ref [] in
   let report_error ~operation ~exn =
@@ -609,6 +778,12 @@ let () =
           ; Windtrap.test
               "handler exception → 500, server survives"
               (test_handler_exception env)
+          ; Windtrap.test
+              "an error response consumes its unread body"
+              (test_error_response_consumes_unread_body env)
+          ; Windtrap.test
+              "every response closes the connection"
+              (test_every_response_closes_the_connection env)
           ; Windtrap.test "external stop on listen" (test_external_stop_on_listen env)
           ; Windtrap.test
               "external stop does not wait out the drain window"
@@ -616,6 +791,12 @@ let () =
           ; Windtrap.test
               "readyz flips to 503 before the listener closes"
               (test_readyz_flips_before_listener_closes env)
+          ; Windtrap.test
+              "duplicate method+pattern routes are a startup Config error"
+              (test_duplicate_routes_are_config_errors env)
+          ; Windtrap.test
+              "parameter names do not make routes distinct"
+              (test_parameter_names_do_not_make_distinct_routes env)
           ; Windtrap.test
               "malformed PORT is a startup Config error"
               (test_malformed_port_is_config_error env)
@@ -644,6 +825,12 @@ let () =
       ; Windtrap.group
           "failure diagnostics"
           [ Windtrap.test
+              "auth server errors keep a generic body"
+              (test_auth_server_error_body_is_generic env)
+          ; Windtrap.test
+              "JWKS cache keeps one entry per issuer URL"
+              (test_jwks_cache_keeps_one_entry_per_url env)
+          ; Windtrap.test
               "handler failure reported once"
               (test_reports_handler_failure env)
           ; Windtrap.test

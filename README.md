@@ -8,13 +8,15 @@ Sol is an open-source software factory for backend systems. Write domain logic i
 
 Sol's promise is a PaaS-simple deployment experience on infrastructure you own.
 The factory is Sol's; the cloud account, registry, database and DNS are yours, and
-stopping use of Sol does not stop what it deployed. There is no Sol-operated
+stopping use of Sol does not stop what it deployed. Workloads can run on a
+Kubernetes target Sol manages, or on provider-managed serverless compute
+(AWS Lambda and GCP Cloud Run) with the same application model. There is no Sol-operated
 control plane in the core product: everything on the happy path runs from the Sol
 CLI, your own CI, or resources Sol installs into your account. Setup is designed
 to happen once per account; after that, deployment is essentially
 `sol deploy <target>`. The intended experience — and what is implemented versus
 still planned — is in
-**[The Sol developer experience](docs/DEVELOPER_EXPERIENCE.md)**.
+**[The Sol developer experience](docs/developer-experience.md)**.
 
 ---
 
@@ -76,17 +78,21 @@ curl localhost:8080/health
 # ok
 ```
 
-That's a real HTTP service, backed by a Kafka worker and PostgreSQL, with logs and metrics already flowing. Continue with the **[Tutorial](docs/guides/TUTORIAL.md)** for the full walkthrough — publishing events, database migrations, Grafana dashboards, production deploys, and rollbacks.
+That's a real HTTP service, backed by a Kafka worker and PostgreSQL, with logs and metrics already flowing. Continue with the **[Tutorial](docs/guides/tutorial.md)** for the full walkthrough — publishing events, database migrations, Grafana dashboards, production deploys, and rollbacks.
 
 This is the **local** path, and it needs no cloud account. Deploying the same
 workspace to your own AWS or GCP runs `sol deploy <env>/<provider>/<region>`: the
 first run observes the account's durable installation, sets it up in place if it is
 missing, reconciles the environment, establishes its own cluster access as the
-target's deploy identity, and continues into the application. The
-**[installation and first-deploy guide](docs/guides/installation.md)** is that path
-end to end, from an empty account to a live endpoint.
+target's deploy identity, and continues into the application. A target can also
+select `execution: serverless` to deploy `-svc` and `-fn` units to AWS Lambda or
+GCP Cloud Run/Cloud Run Jobs without a Kubernetes cluster; the
+**[installation and first-deploy guide](docs/guides/installation.md)** is the
+Kubernetes path end to end, and
+**[serverless execution](docs/deployment/serverless-experimental.md)** covers the
+managed-compute path and its current limits.
 The intended first-run flow, its current status, and what stays your
-responsibility are in **[The Sol developer experience](docs/DEVELOPER_EXPERIENCE.md)**.
+responsibility are in **[The Sol developer experience](docs/developer-experience.md)**.
 
 A release is self-contained: `sol-vX.Y.Z/bin/sol` uses only the assets in
 `sol-vX.Y.Z/share/sol/vX.Y.Z/` (Terraform roots, Helm values, dashboards) and the
@@ -123,6 +129,10 @@ a little more, and none of it is covered by `dune build` alone:
   `opam install --deps-only --with-test .`.
 - **Build:** `dune build cli/bin/main.exe`; the binary lands at
   `_build/default/cli/bin/main.exe`.
+- **Verification map:** [`internal/ci/README.md`](internal/ci/README.md) records
+  the required check, suite memberships, change-category coverage and CI costs.
+- **Execution boundaries:** [`docs/architecture/execution-boundaries.md`](docs/architecture/execution-boundaries.md)
+  maps workload kinds, local/managed runtimes and provider adapters.
 
 **[`internal/pipeline/dogfood/DOGFOOD.md`](internal/pipeline/dogfood/DOGFOOD.md)** has the full
 local-substrate walkthrough, including the exact dependency commands.
@@ -135,7 +145,7 @@ local-substrate walkthrough, including the exact dependency commands.
 - **HTTP** — REST routing, middleware, request/response types
 - **Storage** — PostgreSQL via caqti, typed table functor, migrations
 - **Observability** — structured logs to Loki, metrics to Prometheus, Grafana dashboards, wired automatically
-- **Deployment** — Kubernetes manifests, Terraform for cloud infrastructure, Argo CD for GitOps, CI workflow references
+- **Deployment** — Kubernetes manifests, Terraform for cloud infrastructure, Argo CD for GitOps, CI workflow references, and target-scoped serverless compute (AWS Lambda, GCP Cloud Run/Cloud Run Jobs)
 
 You write domain logic. Sol handles the factory work: scaffold, build, package, deploy, observe, inspect, roll back.
 
@@ -151,14 +161,32 @@ myapp/
   app/
     payments/charge_svc/         ← REST API service   (-svc)
     comms/notify_worker/         ← Kafka consumer      (-worker)
-    billing/invoice_fn/          ← scheduled function  (-fn)
+    billing/invoice_fn/          ← scheduled or HTTP function (-fn)
   db/migrations/
   dune-project
 ```
 
-`-svc` is a REST API service, `-worker` is a Kafka consumer, `-fn` is a scheduled function — the three primitives every domain team builds with. Teams don't share code across domains; they publish and subscribe to typed Kafka events, enforced at the wire level by Sol's schema registry integration.
+`-svc` is a REST API service, `-worker` is a Kafka consumer, and `-fn` is a scheduled function or a single HTTP-triggered handler — the three primitives every domain team builds with. Teams don't share code across domains; they publish and subscribe to typed Kafka events, enforced at the wire level by Sol's schema registry integration.
 
-See [Product Architecture](docs/architecture/PRODUCT_ARCHITECTURE.md) for the full factory model and design principles.
+See [Product Architecture](docs/architecture/product-architecture.md) for the full factory model and design principles.
+
+### Serverless execution
+
+A target with `execution: serverless` deploys the same `-svc` and `-fn`
+declarations without a Kubernetes cluster:
+
+- AWS Lambda for `-svc`, run-once `-fn`, and public HTTP `-fn` composed on one
+  API Gateway HTTP API;
+- GCP Cloud Run for `-svc` and HTTP `-fn` (public or internal), Cloud Run Jobs
+  for run-once `-fn`, and one API Gateway for public HTTP functions.
+
+Serverless execution is experimental and tracked separately from the primary
+Kubernetes path. The current `-worker` Kafka semantics are Kubernetes-only;
+there is no managed substitution. Task handlers remain a standalone
+`sol task aws`/`sol task gcp` lifecycle rather than a target-scoped serverless
+component. See
+[serverless execution](docs/deployment/serverless-experimental.md) for the
+support matrix, identity model, evidence, and explicit limits.
 
 ### TypeScript
 
@@ -176,13 +204,21 @@ published npm packages, all Apache-2.0:
   label vocabularies, Loki push shape, and W3C `traceparent` propagation, so TS
   and OCaml workloads land in the same Grafana panels and Tempo traces.
 - [`@sol-fab/svc`](https://github.com/sol-fab/sol-typescript) — the service
-  lifecycle contract: bounded drain (`drainTimeoutMs`, matching the OCaml
-  `sol-svc`'s `drain_timeout_s`) and idempotent `SIGTERM`/`SIGINT` handling.
-- [`@sol-fab/worker`](https://github.com/sol-fab/sol-typescript) — the
-  worker lifecycle contract, for a unit that owns no request boundary. It has no
-  `on_ready` equivalent yet (DEC-028), which is one of the triggers that stages
-  TypeScript behind the production profile (DEC-026 §2) — see
-  [compatibility](docs/deployment/compatibility.md).
+  lifecycle contract: readiness, shutdown delay, bounded drain
+  (`drainTimeoutMs`, matching the OCaml `sol-svc`'s `drain_timeout_s`),
+  idempotent `SIGTERM`/`SIGINT` handling, workload-identity verification and
+  declared-peer helpers.
+- [`@sol-fab/worker`](https://github.com/sol-fab/sol-typescript) — the worker
+  lifecycle contract plus `createWorkerHealth`: group-join readiness,
+  heartbeat liveness and the `/readyz`/`/livez` responses the manifest probes.
+- [`@sol-fab/fn`](https://github.com/sol-fab/sol-typescript) — the run-once
+  `-fn` contract: exit 0/1/130, SIGTERM cancellation, invocation metrics and the
+  Pushgateway push.
+
+`@sol-fab/worker` 0.2.0 and `@sol-fab/fn` 0.1.0 are source-complete; publication
+and live generated-workspace evidence are the remaining admission gate for the
+TypeScript production preflight — see
+[compatibility](docs/deployment/compatibility.md).
 
 Ownership follows the extraction: `@sol-fab/kafka` and `@sol-fab/obs` each live
 in their own public repository with their own CI, while `@sol-fab/svc` and
@@ -202,14 +238,14 @@ JavaScript workspace to consume them (DEC-024). CI deploys it for real
 (`golden-path-smoke-ts`, plus the demo's own install/typecheck and Dockerfile
 smoke jobs), so the deployed path is exercised, not merely claimed.
 
-`sol new svc`, `sol new worker` and `sol new fn` support `--language rust`;
-OCaml remains the default. TypeScript `-fn` is still pending. See
+`sol new svc`, `sol new worker` and `sol new fn` support `--language typescript`
+and `--language rust`; OCaml remains the default. See
 [application authoring](docs/guides/application-authoring.md) for the languages.
 
 ### Rust
 
-Rust is a first-class language in the contract-membership sense ([ADR 0010](docs/architecture/adr/0010-rust-application-language.md),
-[ADR 0011](docs/architecture/adr/0011-platform-policy-and-language-adapters.md)):
+Rust is a first-class language in the contract-membership sense ([ADR 0012](docs/architecture/adr/0012-rust-application-language.md),
+[ADR 0013](docs/architecture/adr/0013-platform-policy-and-language-adapters.md)):
 the same application model and operational conventions, implemented on the
 Rust ecosystem (`tokio`, `axum`, `rdkafka` over the same `librdkafka` the OCaml
 framework uses, `serde`, `jsonwebtoken`, `prometheus`) with first-party crates
@@ -224,7 +260,7 @@ and the local path is exercised, but cloud deployment, production-profile
 admission and the full contract are still gaps recorded in the
 [Rust capability inventory](internal/specs/rust-capability-inventory.md). The
 contract-registration path is Sol-owned deployment reconciliation, not a
-Rust-specific runner; Rust also lacks `sol-jobs`/`sol-outbox`. Under ADR 0011,
+Rust-specific runner; Rust also lacks `sol-jobs`/`sol-outbox`. Under ADR 0013,
 Rust runtime capabilities are **Experimental** until they pass the shared
 conformance suite; being a first-class language does not mean every capability
 is supported or production-qualified.
@@ -233,7 +269,16 @@ is supported or production-qualified.
 
 ## Deployment
 
-Sol targets Kubernetes. Run locally against a k3d cluster with `sol local deploy`, or ship to your own AWS/GCP infrastructure with `sol deploy <env>/<provider>/<region>` (direct or GitOps) — the same application model compiles to Kubernetes manifests and Terraform either way. The same whole-target deploy reconciles the underlying cluster, registry, and database in your own cloud account; Sol never owns your infrastructure.
+Sol deploys Kubernetes workloads by default and can also run them on
+provider-managed serverless compute. Run locally against a k3d cluster with
+`sol local deploy`, ship to your own Kubernetes infrastructure with
+`sol deploy <env>/<provider>/<region>` (direct or GitOps), or select
+`execution: serverless` for AWS Lambda or GCP Cloud Run/Cloud Run Jobs. The same
+application model compiles to Kubernetes manifests and Terraform for Kubernetes
+targets; serverless targets translate the same unit declarations to the
+provider's native service, job, identity, and IAM model. The whole-target deploy
+reconciles the underlying cluster, registry, and database in your own cloud
+account; Sol never owns your infrastructure.
 
 Two things are worth distinguishing, because conflating them is the usual source
 of lifecycle confusion:
@@ -247,8 +292,8 @@ of lifecycle confusion:
   designed to leave the installation intact, so redeploying does not redo
   registrar or DNS work.
 
-See [The Sol developer experience](docs/DEVELOPER_EXPERIENCE.md) for the model,
-the [Tutorial](docs/guides/TUTORIAL.md), [Factory Pipeline](docs/architecture/devops-pipeline.md), and [deployment escape hatches](docs/deployment/escape-hatches.md) (per-service `sol.toml` overrides) for the details.
+See [The Sol developer experience](docs/developer-experience.md) for the model,
+the [Tutorial](docs/guides/tutorial.md), [Factory Pipeline](docs/architecture/devops-pipeline.md), and [deployment escape hatches](docs/deployment/escape-hatches.md) (per-service `sol.toml` overrides) for the details.
 
 ---
 
@@ -268,7 +313,7 @@ capability is Production-qualified. Capability status is separate and
 evidence-derived: **Experimental** (usable, not conformance-gated),
 **Supported** (the documented capability set passes the normative conformance
 suite for the named environments) or **Production-qualified** (Supported plus
-production-profile evidence). [ADR 0011](docs/architecture/adr/0011-platform-policy-and-language-adapters.md)
+production-profile evidence). [ADR 0013](docs/architecture/adr/0013-platform-policy-and-language-adapters.md)
 defines the ownership boundary and vocabulary; the normative behavior and
 initial fixtures are in the [conformance contract](internal/specs/conformance/README.md),
 and the sequencing is in the [implementation plan](internal/specs/language-conformance-plan.md).
@@ -280,12 +325,12 @@ evidence table below is the qualification measurement, not the status ledger.
 
 | Workload | Local | AWS | GCP | Evidence | Gap |
 |---|---|---|---|---|---|
-| OCaml `-svc` | local | live | live | [local](cli/test/golden_path_ocaml.sh), [AWS](internal/qualification/records/2026-10-20-alpha40-aws.md), [GCP](internal/qualification/records/2026-10-16-alpha36-gcp.md) | AWS and GCP production-profile evidence is incomplete; GCP is proven at alpha.36, not on the current head. |
-| OCaml `-worker` | local | live | live | [local](cli/test/golden_path_ocaml.sh), [AWS](internal/qualification/records/2026-10-20-alpha40-aws.md), [GCP](internal/qualification/records/2026-10-16-alpha36-gcp.md) | AWS Kafka delivery observation is blocked (#1593); GCP managed Kafka is unverified (#1603); broker-loss/resume evidence is missing. |
-| OCaml `-fn` | partial | none | none | [local](cli/test/golden_path_ocaml.sh) | The local golden path adds an fn ad hoc; no fn is in the reference app and no cloud CronJob scenario exists. |
-| TypeScript `-svc` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-16-alpha36-gcp.md) | The demo pins `@sol-fab/svc@0.2.0`; the scaffold pins 0.3.0. No live AWS scenario; production-profile evidence is absent. |
-| TypeScript `-worker` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-16-alpha36-gcp.md) | `@sol-fab/worker@0.1.0` has no consumer-join readiness/`/readyz`; no live AWS scenario; production-profile evidence is absent. |
-| TypeScript `-fn` | none | none | none | — | No runtime package, scaffold, or CronJob entrypoint; `sol new fn --language typescript` refuses. |
+| OCaml `-svc` | local | live | live | [local](cli/test/golden_path_ocaml.sh), [AWS](internal/qualification/records/2026-10-24-alpha44-aws-production.md), [GCP](internal/qualification/records/2026-10-25-alpha52-gcp.md) | AWS production sequence is alpha.44; GCP is mechanism-only on alpha.52. No GCP production-profile evidence. |
+| OCaml `-worker` | local | live | live | [local](cli/test/golden_path_ocaml.sh), [AWS](internal/qualification/records/2026-10-24-alpha44-aws-production.md), [GCP](internal/qualification/records/2026-10-25-alpha52-gcp.md) | AWS production sequence is alpha.44; GCP is mechanism-only on alpha.52. No GCP production-profile evidence. |
+| OCaml `-fn` | local | none | none | [local](cli/test/golden_path_ocaml.sh) | The local golden path invokes the deployed CronJob manually; no cloud CronJob scenario exists and the reference app still does not include an fn. |
+| TypeScript `-svc` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-25-alpha52-gcp.md) | No live AWS scenario; GCP is mechanism-only on alpha.52. The demo pins @sol-fab/svc@0.2.0 while the scaffold pins 0.3.0. |
+| TypeScript `-worker` | local | none | live | [local](cli/test/golden_path_typescript.sh), [GCP](internal/qualification/records/2026-10-25-alpha52-gcp.md) | No live AWS scenario; GCP is mechanism-only on alpha.52. The demo pins @sol-fab/svc@0.2.0 while the scaffold pins 0.3.0. |
+| TypeScript `-fn` | none | none | none | — | `@sol-fab/fn@0.1.0` and the `fn-ts` scaffold are published; a generated workspace installs and builds. No deployed CronJob scenario yet. |
 | Rust `-svc` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the lifecycle endpoints were exercised directly; Sol-owned contract reconciliation is available; no local-cluster golden path and no cloud evidence. |
 | Rust `-worker` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile; Sol-owned contract reconciliation is available; no local-cluster or cloud evidence. |
 | Rust `-fn` | partial | none | none | [local](cli/test/rust_framework.sh) | Framework crate and scaffold compile and the exit/signal path is unit-tested; no local-cluster CronJob or cloud evidence. |
@@ -313,6 +358,21 @@ evidence table below is the qualification measurement, not the status ledger.
 | Alert delivery and acknowledgement | none | none | No named receiver/owner has acknowledged a delivered alert. |
 | Observability SSO access | partial | partial | TLS+OIDC configuration and guards are in place; live login and dashboard visibility are not yet verified. |
 
+### Serverless and task execution
+
+| Surface | Local | AWS | GCP | Evidence | Gap |
+|---|---|---|---|---|---|
+| OCaml serverless `-svc` | none | live | live | [AWS](docs/deployment/serverless.md), [GCP](docs/deployment/serverless.md) | Live demo evidence only; no production-profile serverless campaign. Local has no serverless target. |
+| OCaml serverless `-fn` | none | live | live | [AWS](internal/qualification/records/2026-10-28-serverless-fn-aws.md), [GCP](docs/deployment/serverless.md) | AWS has a bounded record; GCP is documented live demo evidence without a formal production record. No triggers or dependencies. |
+| TypeScript serverless `-svc` | none | none | none | — | No TypeScript serverless -svc live scenario; the live TypeScript serverless work is the -fn probe. |
+| TypeScript serverless `-fn` | none | live | live | [AWS](docs/deployment/serverless.md), [GCP](docs/deployment/serverless.md) | Live demo evidence only; no production-profile serverless campaign or formal record. |
+| OCaml local tasks | live | none | none | [local](examples/pluto/SERVERLESS.md) | Direct local harness; no deployed -worker scenario in this demo. Not a provider execution mode. |
+| OCaml AWS tasks | none | live | none | [AWS](internal/qualification/records/2026-10-29-task-aws-live.md) | Mechanism/live task lifecycle; no production-profile evidence for roles, observability, or recovery. |
+| OCaml GCP tasks | none | none | live | [GCP](internal/qualification/records/2026-10-29-task-gcp-live.md) | Mechanism/live task lifecycle; production-profile evidence, redeploy after SA deletion, and push-IAM readiness remain open. |
+| TypeScript local tasks | live | none | none | [local](examples/pluto/SERVERLESS.md) | Workspace host over @sol-fab/jobs; no published @sol-fab/task package. |
+| TypeScript AWS tasks | none | partial | none | [AWS](examples/pluto/SERVERLESS.md) | Demo SQS/Lambda adapter live-tested; no formal production record or production-profile evidence. |
+| TypeScript GCP tasks | none | none | partial | [GCP](examples/pluto/SERVERLESS.md) | Demo Pub/Sub adapter live-tested; no formal production record or production-profile evidence. |
+
 Evidence: `local` = repeatable local test; `live` = deployed and behaviorally
 verified; `partial` = some evidence; `prod` = production-profile evidence;
 `none` = no qualifying evidence. The contract still applies to every cell;
@@ -325,12 +385,18 @@ The table is generated from
 dates or history here: Git history is the history, and the qualification records
 are the evidence. "Implemented" is not a synonym for "qualified".
 
+Target-scoped `execution: serverless` evidence is tracked separately in
+[serverless.md](docs/deployment/serverless.md). It is part of the v0.1 production
+scope under ADR 0011, but the production cells above cover the Kubernetes/local
+workloads; serverless and task execution rows are still being added to the
+evidence matrix. Inclusion is not a qualification claim.
+
 The evidence cells and capability status are different records. A capability
 with a green implementation test but no conformance result is Experimental; a
 capability with production evidence but a language gap is not therefore
 Supported in that language. Status is recorded with its capability,
 environment and evidence revision, and can be withdrawn when the evidence
-changes. At the adoption of ADR 0011 the shared conformance suite is being
+changes. At the adoption of ADR 0013 the shared conformance suite is being
 introduced; the first core harness and adapters are in
 [`internal/conformance/`](internal/conformance/README.md), and CI publishes
 `conformance-results/<language>-core.json` artifacts. Runtime capabilities
@@ -368,17 +434,17 @@ sol/
 
 ## Docs
 
-- [The Sol developer experience](docs/DEVELOPER_EXPERIENCE.md) — the product promise, the first deploy, and what is built versus planned
+- [The Sol developer experience](docs/developer-experience.md) — the product promise, the first deploy, and what is built versus planned
 - [Documentation map](docs/README.md) — what exists, who each page is for, and the documentation roadmap
-- [Tutorial](docs/guides/TUTORIAL.md) — full walkthrough, start to finish
+- [Tutorial](docs/guides/tutorial.md) — full walkthrough, start to finish
 - [Contract](docs/reference/README.md) — the language-neutral application contract
-- [TypeScript packages](https://github.com/sol-fab/sol-typescript) — the four published `@sol-fab/*` packages ([`kafka`](https://github.com/loganbnielsen/sol-kafka), [`obs`](https://github.com/loganbnielsen/sol-obs), `svc`, `worker`), plus the [`demo_ts`](examples/pluto/app/demo_ts/README.md) showcase
+- [TypeScript packages](https://github.com/sol-fab/sol-typescript) — the published `@sol-fab/*` packages ([`kafka`](https://github.com/loganbnielsen/sol-kafka), [`obs`](https://github.com/loganbnielsen/sol-obs), `svc`, `worker`, `fn`, `jobs`, `outbox`, `retry`), plus the [`demo_ts`](examples/pluto/app/demo_ts/README.md) showcase
 - [Rust framework](framework/rust/README.md) — first-party crates and the [Rust capability inventory](internal/specs/rust-capability-inventory.md)
-- [Product Architecture](docs/architecture/PRODUCT_ARCHITECTURE.md) — factory model, design principles, ownership lanes
-- [Platform policy and language adapters](docs/architecture/adr/0011-platform-policy-and-language-adapters.md) — ownership boundaries and capability status across languages
+- [Product Architecture](docs/architecture/product-architecture.md) — factory model, design principles, ownership lanes
+- [Platform policy and language adapters](docs/architecture/adr/0013-platform-policy-and-language-adapters.md) — ownership boundaries and capability status across languages
 - [Factory Pipeline](docs/architecture/devops-pipeline.md) — what each `sol` command does
 - [Deployment escape hatches](docs/deployment/escape-hatches.md) — `sol.toml` reference
-- [Developer experience](docs/DEVELOPER_EXPERIENCE.md) — current product behavior, ownership, and lifecycle
+- [Developer experience](docs/developer-experience.md) — current product behavior, ownership, and lifecycle
 - Build-from-source, running tests, and the full repo layout: [`AGENTS.md`](AGENTS.md)
 
 ## License

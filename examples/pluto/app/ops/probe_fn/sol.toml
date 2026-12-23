@@ -1,0 +1,9 @@
+# The schedule is required for the -fn contract. The provider scheduler owns the
+# trigger; Kubernetes-only concurrency/backoff policy is not declared here.
+[service]
+schedule = "0 * * * *"
+# backoff_limit = 3
+
+[infra.scale]
+# cpu    = "100m"
+# memory = "128Mi"

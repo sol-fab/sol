@@ -385,6 +385,29 @@ let test_read_secret_key_decodes_the_projection () =
            (Sol_cli_string.contains ~needle:"has no key ABSENT" message)))
 ;;
 
+let test_delivery_refusal_names_the_transition_remedy () =
+  with_fake_kubectl ~mode:"eso-target-collision" (fun ~calls:_ ~manifests:_ ->
+    match
+      Sol_cli_secret.assert_destination_is_sol
+        ~ctx
+        ~resource:"secret"
+        ~namespace:"notifications"
+        ~name:"prod-kafka-creds"
+    with
+    | Ok () -> Windtrap.fail "a delivered Secret must not overwrite an ESO target"
+    | Error message ->
+      Windtrap.equal
+        Windtrap.bool
+        ~msg:"the transition names the ExternalSecret to remove"
+        true
+        (Sol_cli_string.contains ~needle:"Remove the ExternalSecret" message);
+      Windtrap.equal
+        Windtrap.bool
+        ~msg:"and the alternative to removal"
+        true
+        (Sol_cli_string.contains ~needle:"keep the database bound externally" message))
+;;
+
 let test_target_projection_refuses_an_eso_writer () =
   with_fake_kubectl ~mode:"eso-target-collision" (fun ~calls ~manifests ->
     match
@@ -402,6 +425,11 @@ let test_target_projection_refuses_an_eso_writer () =
         (Sol_cli_string.contains
            ~needle:"ExternalSecret already targets this object"
            message);
+      Windtrap.equal
+        Windtrap.bool
+        ~msg:"the refusal says to write the external store instead"
+        true
+        (Sol_cli_string.contains ~needle:"Set the value in the external" message);
       Windtrap.equal
         Windtrap.bool
         ~msg:"no destination write"
@@ -496,8 +524,10 @@ let external_workload_spec () : Sol_cli_deployment_plan.service_spec =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = None
+  ; schedule_timezone = None
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -710,6 +740,7 @@ let test_tls_contract_job_refuses_before_submission_without_delivered_inputs () 
         ~ctx
         ~kafka:(Sol_cli_resource_binding.Managed_kafka "events")
         ~secret_name:(Some "prod-aws-us-east-1-kafka-creds")
+        ~consumer:true
         ~namespace:"payments"
         ~image:"contract-image"
         ~projection:{|{"version":1,"events":[]}|}
@@ -747,6 +778,10 @@ let%test "scope: a target write touches only the named Secret" =
 
 let%test "verify: a delivered Secret key is decoded, and an absent key is named" =
   test_read_secret_key_decodes_the_projection ()
+;;
+
+let%test "secret reads: a delivered Secret refusal names the transition remedy" =
+  test_delivery_refusal_names_the_transition_remedy ()
 ;;
 
 let%test "scope: target credential projection refuses a competing ESO writer" =

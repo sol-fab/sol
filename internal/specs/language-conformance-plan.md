@@ -2,7 +2,7 @@
 
 **Status:** active plan
 **Date:** 2026-12-22
-**Authority:** [ADR 0011](../../docs/architecture/adr/0011-platform-policy-and-language-adapters.md)
+**Authority:** [ADR 0013](../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md)
 defines ownership, normative/diagnostic/conformance records and the capability
 status vocabulary. The initial norm is
 [`conformance/README.md`](conformance/README.md).
@@ -30,7 +30,7 @@ parallel and must not wait for the platform increments to finish.
 
 Deliver:
 
-- ADR 0011: ownership boundary, language-multiplication invariant,
+- ADR 0013: ownership boundary, language-multiplication invariant,
   normative/diagnostic/conformance distinction and capability status
   vocabulary.
 - The conformance specification and initial fixtures under
@@ -90,8 +90,8 @@ It was generated from the clean W1 revision
 alongside the result documents so historical results stay independently
 verifiable.
 
-**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`; and
-runtime metric definition/emission evidence where the core suite cannot
+**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn` runtime
+conformance coverage; and runtime metric definition/emission evidence where the core suite cannot
 exercise a path. The canonical metric vocabulary itself is closed at the
 platform level and is not an open runtime gap. The Rust adapter still reports
 `contract.projection.v1` as not implemented; the language-neutral projection
@@ -164,10 +164,11 @@ or infrastructure claims and do not reopen that platform policy:
 - Rust worker has definition evidence only; it has no broker-independent
   worker emission evidence.
 - TypeScript service and worker have definition and label-helper evidence
-  only; handler emission is not established. TypeScript has no `-fn` runtime
-  package.
-- TypeScript `-fn`, Rust `contract.projection.v1`, and the broker/cluster
-  adapters remain open.
+  only; handler emission is not established. The TypeScript `-fn` package and
+  template now exist, but this W1 core adapter does not yet exercise its
+  exit-code lifecycle.
+- TypeScript `-fn` conformance coverage, Rust `contract.projection.v1`, and
+  the broker/cluster adapters remain open.
 
 W3 remains held until the remaining W1 gaps are classified as blockers or as
 capability-qualification work.

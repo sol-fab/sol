@@ -707,7 +707,14 @@ let test_target_observability_backend_parsed () =
       {|
 target:
   base_domain: pluto.example.com
-  observability_backend: self_hosted_durable
+  observability_backend: external
+  observability_logs_url: https://logs.example.com/loki/api/v1/push
+  observability_logs_username: "123456"
+  observability_logs_password_env: SOL_TEST_LOKI_PASSWORD
+  observability_metrics_url: https://metrics.example.com/api/prom/push
+  observability_metrics_username: "654321"
+  observability_metrics_password_env: SOL_TEST_PROM_PASSWORD
+  observability_traces_url: https://otlp.example.com/v1/traces
 |};
     match Sol_cli_config.load_for_target ~target:"prod/aws/us-east-1" with
     | Error e -> Windtrap.fail (Sol_cli_config.error_to_string e)
@@ -715,8 +722,36 @@ target:
       let target = cfg.target in
       check_str
         "observability_backend"
-        "self_hosted_durable"
-        (Option.get target.observability_backend))
+        "external"
+        (Option.get target.observability_backend);
+      check_str
+        "observability_logs_url"
+        "https://logs.example.com/loki/api/v1/push"
+        (Option.get target.observability_logs_url);
+      check_str
+        "observability_logs_username"
+        "123456"
+        (Option.get target.observability_logs_username);
+      check_str
+        "observability_metrics_url"
+        "https://metrics.example.com/api/prom/push"
+        (Option.get target.observability_metrics_url);
+      check_str
+        "observability_metrics_username"
+        "654321"
+        (Option.get target.observability_metrics_username);
+      check_str
+        "observability_logs_password_env"
+        "SOL_TEST_LOKI_PASSWORD"
+        (Option.get target.observability_logs_password_env);
+      check_str
+        "observability_metrics_password_env"
+        "SOL_TEST_PROM_PASSWORD"
+        (Option.get target.observability_metrics_password_env);
+      check_str
+        "observability_traces_url"
+        "https://otlp.example.com/v1/traces"
+        (Option.get target.observability_traces_url))
 ;;
 
 let test_target_alert_delivery_parsed () =
@@ -1353,6 +1388,28 @@ let test_ecr_repositories_follow_dockerfiles () =
       "only the workload with a Dockerfile"
       (Some {|["charge-svc"]|})
       (ecr_repositories_of_workspace ()))
+;;
+
+let test_unknown_destroy_retention_is_refused_at_prepare () =
+  with_temp_dir (fun () ->
+    write "sol.yml" "target:\n  base_domain: example.test\n";
+    Targets_fixture.write
+      ~target:"prod/gcp/us-central1"
+      "target:\n  destroy_retention: keep-everything\n";
+    match Sol_cli_config.load_for_target ~target:"prod/gcp/us-central1" with
+    | Error e -> Windtrap.fail (Sol_cli_config.error_to_string e)
+    | Ok config ->
+      let target =
+        { config.Sol_cli_config.target with
+          Sol_cli_config.destroy_retention = Some "keep-everything"
+        }
+      in
+      (match Sol_cli_provider_capabilities.validate_target target.provider target with
+       | Error message ->
+         Windtrap.is_true
+           ~msg:"the refusal names the invalid value"
+           (Sol_cli_string.contains ~needle:"keep-everything" message)
+       | Ok () -> Windtrap.fail "an unknown destroy_retention was accepted at prepare"))
 ;;
 
 let test_gcs_soft_delete_follows_destroy_retention () =
@@ -2293,6 +2350,10 @@ let%test "sol.yml: ECR repositories follow Dockerfiles (INFRA-074)" =
   test_ecr_repositories_follow_dockerfiles ()
 ;;
 
+let%test "sol.yml: an unknown destroy_retention is refused at prepare" =
+  test_unknown_destroy_retention_is_refused_at_prepare ()
+;;
+
 let%test "sol.yml: destroy_retention survives the merge" =
   test_destroy_retention_survives_the_merge ()
 ;;
@@ -2885,4 +2946,70 @@ let%test "resource binding: external credentials are per class" =
 
 let%test "resource binding: more than one database is refused whatever the ownership" =
   test_more_than_one_database_is_refused ()
+;;
+
+let test_target_supplies_logical_external_bindings () =
+  with_temp_dir (fun () ->
+    write
+      "sol.yml"
+      {|
+project: logical
+resources:
+  jobs:
+    type: queue
+  uploads:
+    type: object_store
+services:
+  notify_worker:
+    type: worker
+    path: app/comms/notify_worker
+    uses: [jobs, uploads]
+|};
+    mkdir_p "sol/prod/aws";
+    Targets_fixture.write
+      ~target:"prod/aws/us-east-1"
+      {|
+target:
+  resources:
+    jobs:
+      binding:
+        ownership: external
+        store: external
+        connection:
+          QUEUE_ARN: arn:aws:sqs:us-east-1:123:jobs
+          QUEUE_URL: https://sqs.us-east-1.amazonaws.com/123/jobs
+    uploads:
+      binding:
+        ownership: external
+        store: external
+        connection:
+          OBJECT_ARN: arn:aws:s3:::uploads/*
+          OBJECT_BUCKET: uploads
+|};
+    match Sol_cli_config.load_for_target ~target:"prod/aws/us-east-1" with
+    | Error error -> Windtrap.fail (Sol_cli_config.error_to_string error)
+    | Ok config ->
+      (match
+         Sol_cli_resource_binding.external_requirements
+           ~config
+           ~service_name:"notify_worker"
+       with
+       | Error message -> Windtrap.fail message
+       | Ok requirements ->
+         Windtrap.equal
+           (Windtrap.list Windtrap.string)
+           ~msg:"logical resources resolve to target physical bindings"
+           [ "message.publish|arn:aws:sqs:us-east-1:123:jobs"
+           ; "message.subscribe|arn:aws:sqs:us-east-1:123:jobs"
+           ; "object.read|arn:aws:s3:::uploads/*"
+           ; "object.write|arn:aws:s3:::uploads/*"
+           ]
+           (List.map
+              (fun (r : Sol_cli_grant.requirement) ->
+                 Sol_cli_grant.capability_to_string r.capability ^ "|" ^ r.resource)
+              requirements)))
+;;
+
+let%test "target supplies logical external queue/object bindings" =
+  test_target_supplies_logical_external_bindings ()
 ;;

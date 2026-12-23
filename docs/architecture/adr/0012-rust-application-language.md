@@ -1,13 +1,13 @@
-# ADR 0010: Rust as a first-class application language
+# ADR 0012: Rust as a first-class application language
 
 - **Status:** Accepted
 - **Date:** 2026-12-22
 - **Source:** operator decision
 - **Related:** [ADR 0009](0009-one-product-contract.md),
-  [ADR 0011](0011-platform-policy-and-language-adapters.md), DEC-022 (language
+  [ADR 0013](0013-platform-policy-and-language-adapters.md), DEC-022 (language
   parity), DEC-025 (framework distribution), DEC-026 (production profile),
   DEC-028 (worker readiness), DEC-063 (Sol-to-Sol identity), DEC-064
-  (observability identity), `docs/DEVELOPER_EXPERIENCE.md`,
+  (observability identity), `docs/developer-experience.md`,
   `docs/deployment/compatibility.md`,
   `internal/specs/framework-conventions.md`,
   `internal/specs/rust-capability-inventory.md`,
@@ -43,7 +43,7 @@ OCaml remains the deepest-supported and best-evidenced path; Rust is the
 high-assurance, ecosystem-leveraged path; TypeScript remains the broad
 on-ramp. TypeScript support is retained, not replaced.
 
-Under [ADR 0011](0011-platform-policy-and-language-adapters.md), "first-class"
+Under [ADR 0013](0013-platform-policy-and-language-adapters.md), "first-class"
 here means membership in the application contract. Rust capability status is
 separate: it is derived from conformance and qualification evidence, and the
 initial Rust runtime capabilities are Experimental until the shared
@@ -70,8 +70,8 @@ policy.
 The local path — scaffolding, building, `sol local run` and local deployment —
 is the first qualification target. AWS, GCP and the `production-single-region`
 profile admit Rust only when evidence exists; until then
-`supported_by_profile` still refuses it, as it does for TypeScript. A refusal
-is an evidence gate, not a permanent product tier.
+`supported_by_profile` still refuses it. A refusal is an evidence gate, not a
+permanent product tier.
 
 ### 3. Stack
 
@@ -82,7 +82,7 @@ identity, `prometheus` for metric exposition, and `reqwest` for the HTTP policy
 calls. The initial workload-identity adapter uses `jsonwebtoken` with OIDC
 discovery/JWKS provisionally; the validation contract, shared security vectors
 and library choice are W4 in the plan. Postgres access arrives with
-`sol-jobs`/`sol-outbox`; the database-owned contract in ADR 0011, not a second
+`sol-jobs`/`sol-outbox`; the database-owned contract in ADR 0013, not a second
 language-specific model, decides the state transitions.
 
 The adapter re-exports the Axum version it was built against so an application
@@ -153,8 +153,9 @@ prerequisites for Rust's language-specific runtime work.
 - A Rust unit is a normal Sol unit: discovery, rendering, namespaces, secrets,
   readiness, release identity and rollback are language-neutral. Only the
   build, entry point and framework implementation differ.
-- Adding Rust does not change the production-profile preflight: it continues
-  to admit only OCaml until the evidence gate is satisfied.
+- Adding Rust does not change the production-profile preflight's existing
+  admission set (OCaml and TypeScript); Rust is admitted only when the
+  evidence gate is satisfied.
 - The shared conformance suite, when it lands, covers Rust on the same terms
   as the other languages; a language-specific implementation is not evidence
   that the contract holds.

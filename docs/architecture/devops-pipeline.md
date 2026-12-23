@@ -161,7 +161,7 @@ CI/CD deploy: skips image build. Images must already be in the registry. This is
 the customer-cloud factory path: Sol owns deployment intent and artifact
 synthesis; customer CI or a future build command owns image production. When the
 target's durable installation or environment is missing, `sol deploy` reconciles
-it in place first (see `docs/DEVELOPER_EXPERIENCE.md` §3–5), then continues into
+it in place first (see `docs/developer-experience.md` §3–5), then continues into
 the application pipeline below.
 
 Pipeline:
@@ -192,7 +192,7 @@ Pipeline:
 - `--emit-to DIR` — GitOps mode: write one `<ns>-<name>.yaml` per service to DIR, plus the release artifact (`sol-release-<id>.yaml` and `sol-current-release.yaml`, both derived from the plan's release id)
 - `--emit-plan-to FILE` — write plan JSON to FILE (experimental)
 - `--dry-run` — print YAML, no cluster contact
-- Secret authorities are resolved per declared unit key. Sol-owned values use the unit's `-secrets` object; external values use a namespaced ESO `ExternalSecret` targeting `-external-secrets`. Direct and GitOps rendering use the same references and never emit placeholders or secret values.
+- Secret authorities are resolved per declared unit key. On a local target a Sol-owned value uses the unit's `-secrets` object; on a durable AWS/GCP target it is authoritative in the provider store and mounted through a `SecretProviderClass` as files, with no Kubernetes Secret mirror. External values use a namespaced ESO `ExternalSecret` targeting `-external-secrets`. Direct and GitOps rendering use the same references and never emit placeholders or secret values.
 
 ---
 
@@ -485,7 +485,7 @@ release record as `sol-release-<id>.yaml` into the customer's own git
 repository, which is a second copy under the same owner. The record's identity is
 content-addressed from the workload boundary **and the deployed event contract**
 (`Sol_cli_release_id`; the encoding version is `Sol_cli_release_id.encoding_version`, which
-moves when the record's shape does — currently `sol-release-v7`, and v7 is where each workload
+moves when the record's shape does — currently `sol-release-v8`, and v8 is where each workload
 began recording the requirements it *declared*, so a rollback re-resolves them against the
 current target rather than against today's declarations), so a record can be re-derived
 and checked, not merely believed, and a contract-only change is still a distinct

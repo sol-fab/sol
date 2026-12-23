@@ -11,7 +11,7 @@ import {
   type Outcome,
 } from "@sol-fab/kafka";
 import { makeLokiPusher } from "@sol-fab/obs";
-import { runWorker } from "@sol-fab/worker";
+import { createWorkerHealth, runWorker } from "@sol-fab/worker";
 import { decodePayload } from "./wire.js";
 import { makeWorkerMetrics } from "./metrics.js";
 
@@ -41,6 +41,7 @@ const log = makeLokiPusher({
 });
 const { register: metricsRegister, messagesTotal, decodeErrorsTotal, messageDuration } =
   makeWorkerMetrics();
+const health = createWorkerHealth();
 
 async function handle(message: ReturnType<typeof decodePayload>): Promise<Outcome> {
   const start = process.hrtime.bigint();
@@ -67,14 +68,24 @@ async function main() {
 
   const consumer = kafka.consumer({ groupId: GROUP_ID });
   await consumer.connect();
-  await consumer.subscribe({ topic: TOPIC_NAME, fromBeginning: false });
+  // Match the OCaml worker: a new or expired consumer group must process the retained
+  // backlog rather than silently starting at the latest offset. Committed offsets still
+  // win; this only decides where a group with no offset begins.
+  await consumer.subscribe({ topic: TOPIC_NAME, fromBeginning: true });
 
   const metricsServer = createServer((req, res) => {
-    if (req.url === "/metrics") {
+    const path = req.url ?? "";
+    if (path === "/metrics") {
       metricsRegister.metrics().then((body) => {
         res.writeHead(200, { "content-type": metricsRegister.contentType });
         res.end(body);
       });
+      return;
+    }
+    const response = health.response(path);
+    if (response !== undefined) {
+      res.writeHead(response.status, { "content-type": "text/plain; charset=utf-8" });
+      res.end(response.body);
       return;
     }
     res.writeHead(404);
@@ -84,24 +95,11 @@ async function main() {
     console.log(`[{{binary}}] metrics on :${METRICS_PORT}`);
   });
 
-  await consumer.run({
-    eachMessage: wrapEachMessage({
-      decode: decodePayload,
-      decodeErrorCounter: decodeErrorsTotal,
-      onDecodeError: (err) => {
-        log("error", "undecodable message, dead-lettered", { error: String(err) });
-      },
-      dlq: {
-        publisher: {
-          publish: async (record) => {
-            await producer.send({ topic: record.topic, messages: [record] });
-          },
-        },
-        groupId: GROUP_ID,
-        sourceTopic: TOPIC_NAME,
-      },
-      handler: ({ message }) => handle(message),
-    }),
+  consumer.on(consumer.events.GROUP_JOIN, () => {
+    health.onAssignment(1);
+  });
+  consumer.on(consumer.events.HEARTBEAT, () => {
+    health.onPoll();
   });
 
   const pushgatewayUrl = setting("PUSHGATEWAY_URL");
@@ -113,6 +111,9 @@ async function main() {
       }, 3000)
     : undefined;
 
+  // Start the supervised lifecycle and crash listener before the consumer starts. A
+  // non-retriable join/sync failure emits CRASH before `consumer.run` resolves; installing
+  // the listener afterwards misses it and leaves the process running without a consumer.
   const lifecycle = runWorker({
     drain: () => consumer.disconnect(),
     onDrainStart: () => {
@@ -134,6 +135,26 @@ async function main() {
       console.error(`[{{binary}}] handler failed a fact (fail-stop): ${reason}`);
       return lifecycle.shutdown();
     },
+  });
+
+  await consumer.run({
+    eachMessage: wrapEachMessage({
+      decode: decodePayload,
+      decodeErrorCounter: decodeErrorsTotal,
+      onDecodeError: (err) => {
+        log("error", "undecodable message, dead-lettered", { error: String(err) });
+      },
+      dlq: {
+        publisher: {
+          publish: async (record) => {
+            await producer.send({ topic: record.topic, messages: [record] });
+          },
+        },
+        groupId: GROUP_ID,
+        sourceTopic: TOPIC_NAME,
+      },
+      handler: ({ message }) => handle(message),
+    }),
   });
 }
 

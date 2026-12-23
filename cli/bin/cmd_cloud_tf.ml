@@ -200,22 +200,24 @@ let report_degradations = function
 let declared_workload_namespaces () =
   match Sol_cli_workspace_model.load_cwd () with
   | Error message ->
-    Sol_cli_report.warn
-      "warning: the workspace's declared services could not be read (%s), so the \
-       workloads it deployed cannot be released by namespace before the substrate is \
-       destroyed"
-      message;
-    []
+    refuse
+      (Printf.sprintf
+         "the workspace's declared services could not be read (%s). Destruction cannot \
+          establish which namespaces it applied to, so it refuses before touching the \
+          substrate; fix the workspace (or re-run from a complete checkout) and retry."
+         message)
   | Ok facts ->
     let workspace = Sol_cli_workspace.current_name () in
     Sol_cli_workspace_model.services facts
-    |> List.filter_map (fun (service : Sol_cli_manifest.service) ->
-      match Sol_cli_deployment_plan.namespace_name ~workspace ~domain:service.domain with
-      | Ok namespace -> Some namespace
-      | Error message ->
-        Sol_cli_report.warn "warning: %s" message;
-        None)
-    |> List.sort_uniq String.compare
+    |> Sol_cli_result.map_list (fun (service : Sol_cli_manifest.service) ->
+      Sol_cli_deployment_plan.namespace_name ~workspace ~domain:service.domain
+      |> Result.map_error (fun message ->
+        Sol_cli_exit.error
+          (Printf.sprintf
+             "service %s has no resolvable namespace: %s"
+             service.Sol_cli_manifest.name
+             message)))
+    |> Result.map (List.sort_uniq String.compare)
 ;;
 
 (* Destroy consumes the target intent its caller already resolved
@@ -328,12 +330,30 @@ let cloud_destroy ~target ~resolved_config ~var_file ~vars ~action ~accept_unrel
     Printf.printf "\nDone. Re-run with --apply to destroy cloud resources.\n%!";
     Ok ()
   | Apply ->
-    let workload_namespaces = declared_workload_namespaces () in
+    let* declared_namespaces = declared_workload_namespaces () in
     (* The UID evidence the workspace recorded at apply. Workloads it cannot match are
-       retained, not removed (docs/architecture/ownership.md). *)
-    let recorded_evidence =
+       retained, not removed (docs/architecture/ownership.md). An unreadable release
+       record is not evidence that no namespace was applied. *)
+    let* recorded_evidence =
       match Sol_cli_config.destination_of_target target_cfg with
-      | Error _ -> []
+      | Error message ->
+        (* No destination means no release record can be read. The declared namespaces are
+           not the applied evidence: a service removed after apply can still be running.
+           Proceeding would let the substrate destroy kill it. *)
+        if accept_unreleased
+        then (
+          Sol_cli_report.warn
+            "could not read the recorded UID evidence for this workspace (%s); \
+             --accept-unreleased was given, so destruction will proceed without it"
+            message;
+          Ok [])
+        else
+          refuse
+            (Printf.sprintf
+               "could not read the recorded UID evidence for this workspace (%s); \
+                destruction cannot establish which namespaces were applied. Pass \
+                --accept-unreleased to destroy without that evidence."
+               message)
       | Ok destination ->
         let ctx = Sol_cli_kube_destination.context_of_destination destination in
         (match
@@ -341,13 +361,27 @@ let cloud_destroy ~target ~resolved_config ~var_file ~vars ~action ~accept_unrel
              ~ctx
              ~workspace:(Sol_cli_workspace.current_name ())
          with
-         | Ok evidence -> evidence
+         | Ok evidence -> Ok evidence
          | Error message ->
-           Sol_cli_report.warn
-             "could not read the recorded UID evidence for this workspace (%s); \
-              workloads Sol cannot prove it owns will be retained"
-             message;
-           [])
+           if accept_unreleased
+           then (
+             Sol_cli_report.warn
+               "could not read the recorded UID evidence for this workspace (%s); \
+                --accept-unreleased was given, so destruction will proceed without it"
+               message;
+             Ok [])
+           else
+             refuse
+               (Printf.sprintf
+                  "could not read the recorded UID evidence for this workspace (%s); \
+                   destruction cannot establish which namespaces were applied. Pass \
+                   --accept-unreleased to destroy without that evidence."
+                  message))
+    in
+    let workload_namespaces =
+      Sol_cli_workload_scope.release_namespaces
+        ~declared:declared_namespaces
+        ~evidence:recorded_evidence
     in
     let deps =
       Sol_cli_cloud_wiring.destroy_deps
@@ -362,9 +396,16 @@ let cloud_destroy ~target ~resolved_config ~var_file ~vars ~action ~accept_unrel
         ~destruction
     in
     let outcome = Sol_cli_cloud_destroy.execute ~deps in
+    let secret_cleanup_failure = ref None in
     (match outcome with
      | Sol_cli_cloud_destroy.Destroy_succeeded { degradations; cleanup; verification; _ }
        ->
+       (* Provider application authorities live outside Terraform and the release record.
+          The inventory above established their absence at destroy time; this removes the
+          containers and re-observes the store. A successful delete call is not absence. *)
+       (match Sol_cli_secret_authority.destroy_authorities ~target:target_cfg with
+        | Ok () -> ()
+        | Error message -> secret_cleanup_failure := Some message);
        report_cleanup_evidence cleanup;
        report_degradations degradations;
        report_verification verification;
@@ -381,9 +422,16 @@ let cloud_destroy ~target ~resolved_config ~var_file ~vars ~action ~accept_unrel
        report_degradations degradations;
        verification |> Option.iter report_verification;
        Printf.eprintf "error: %s\n%!" (Sol_cli_cloud_destroy.completion_message outcome));
-    (match Sol_cli_cloud_destroy.exit_code outcome with
-     | 0 -> Ok ()
-     | code -> Error (Sol_cli_exit.reported ~code ()))
+    (match !secret_cleanup_failure, Sol_cli_cloud_destroy.exit_code outcome with
+     | Some message, _ ->
+       Printf.eprintf
+         "error: cloud infrastructure was destroyed, but provider secret authorities \
+          were not established absent: %s\n\
+          %!"
+         message;
+       Error (Sol_cli_exit.reported ~code:1 ())
+     | None, 0 -> Ok ()
+     | None, code -> Error (Sol_cli_exit.reported ~code ()))
 ;;
 
 let var_file_arg =
@@ -433,7 +481,19 @@ let explain_flag =
            finding this target's, and the disposition of every resource found.")
 ;;
 
-let cloud_reconcile ~target ~var_file ~vars ~dry_run ~explain () =
+let json_flag =
+  Arg.(
+    value
+    & flag
+    & info
+        [ "json" ]
+        ~doc:
+          "Print the outcome as JSON: a reconciled, recoverable, unrecoverable, or \
+           unknown state plus the enumerated resources and reasons. Takes precedence \
+           over --explain.")
+;;
+
+let cloud_reconcile ~target ~var_file ~vars ~dry_run ~explain ~json () =
   let* provider = provider_of_target_path target in
   let* () = require_cloud_root ~driver:provider in
   let* () = check_terraform () in
@@ -499,18 +559,28 @@ let cloud_reconcile ~target ~var_file ~vars ~dry_run ~explain () =
       ~act:(not dry_run)
     |> Sol_cli_exit.of_msg
   in
-  if explain
-  then (
-    Printf.printf "%s%!" (Sol_cli_absence.report reconciliation.observations);
+  if json
+  then
+    print_endline
+      (Yojson.Safe.pretty_to_string
+         (Sol_cli_ownership_reconciliation.to_json
+            ~target
+            ~dry_run
+            ~restored:reconciliation.restored
+            reconciliation.dispositions))
+  else (
+    if explain
+    then (
+      Printf.printf "%s%!" (Sol_cli_absence.report reconciliation.observations);
+      Printf.printf
+        "%s%!"
+        (Sol_cli_ownership_reconciliation.report reconciliation.dispositions);
+      Printf.printf
+        "  %s\n\n%!"
+        (Sol_cli_ownership_reconciliation.summary reconciliation.dispositions));
     Printf.printf
       "%s%!"
-      (Sol_cli_ownership_reconciliation.report reconciliation.dispositions);
-    Printf.printf
-      "  %s\n\n%!"
-      (Sol_cli_ownership_reconciliation.summary reconciliation.dispositions));
-  Printf.printf
-    "%s%!"
-    (Sol_cli_ownership_reconciliation.outcome ~dry_run reconciliation.dispositions);
+      (Sol_cli_ownership_reconciliation.outcome ~dry_run reconciliation.dispositions));
   let outstanding =
     Sol_cli_ownership_reconciliation.unreconciled reconciliation.dispositions
     |> List.filter (function
@@ -529,12 +599,14 @@ let cloud_reconcile ~target ~var_file ~vars ~dry_run ~explain () =
   if outstanding = []
   then Ok ()
   else (
-    Printf.eprintf
-      "error: %d resource(s) attributable to this target remain outside Terraform \
-       ownership, and Sol will not guess at them:\n\
-       %!"
-      (List.length outstanding);
-    Printf.eprintf "%s%!" (Sol_cli_ownership_reconciliation.report outstanding);
+    if not json
+    then (
+      Printf.eprintf
+        "error: %d resource(s) attributable to this target remain outside Terraform \
+         ownership, and Sol will not guess at them:\n\
+         %!"
+        (List.length outstanding);
+      Printf.eprintf "%s%!" (Sol_cli_ownership_reconciliation.report outstanding));
     Error (Sol_cli_exit.reported ~code:1 ()))
 ;;
 
@@ -587,14 +659,15 @@ let reconcile_cmd =
   Cmd.v
     (Cmd.info "reconcile" ~doc ~man)
     Term.(
-      const (fun target var_file vars dry_run explain ->
+      const (fun target var_file vars dry_run explain json ->
         Sol_cli_exit.exit_on
-          (cloud_reconcile ~target ~var_file ~vars ~dry_run ~explain ()))
+          (cloud_reconcile ~target ~var_file ~vars ~dry_run ~explain ~json ()))
       $ target_arg
       $ var_file_arg
       $ var_arg
       $ dry_run_flag
-      $ explain_flag)
+      $ explain_flag
+      $ json_flag)
 ;;
 
 let installation_observation ~provider =

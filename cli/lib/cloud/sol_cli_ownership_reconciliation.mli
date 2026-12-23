@@ -29,6 +29,8 @@ type disposition =
       ; reason : string
       }
 
+val adopted_identity_agrees : observed:string -> import_identity:string -> bool
+
 val dispositions
   :  entries:Sol_cli_resource_identity.entry list
   -> state_addresses:string list
@@ -40,3 +42,10 @@ val unreconciled : disposition list -> disposition list
 val outcome : ?dry_run:bool -> disposition list -> string
 val report : disposition list -> string
 val summary : disposition list -> string
+
+val to_json
+  :  target:string
+  -> dry_run:bool
+  -> restored:candidate list
+  -> disposition list
+  -> Yojson.Safe.t

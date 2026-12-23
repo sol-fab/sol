@@ -52,6 +52,8 @@ type authorization_workload =
   { unit : string
   ; namespace : string
   ; secrets : string list
+  ; external_grants : (string * string) list
+  ; identity : string option
   }
 
 type t =
@@ -64,6 +66,7 @@ type t =
       -> (string list, string) result
   ; cluster_access_role_arn : Sol_cli_config.target -> (string option, string) result
   ; platform_storage : platform_storage
+  ; transition_permissions : Sol_cli_transition.permissions
   ; cluster_substrate :
       (outputs_json:string
        -> region:string
@@ -118,6 +121,17 @@ type t =
   ; authorization_destroy_trust_placeholder : string
   ; authorization_root_vars :
       Sol_cli_config.target -> ((string * string) list, string) result
+  ; authorization_target_root_vars :
+      Sol_cli_config.target
+      -> Sol_cli_grant.target_grant list
+      -> Sol_cli_grant.serverless_unit list
+      -> Sol_cli_grant.scheduler_unit list
+      -> ((string * string) list, string) result
+  ; authorization_serverless_output : string
+  ; authorization_scheduler_output : string
+  ; external_resource_auth : bool
+  ; serverless_supported : bool
+  ; authorization_supported : bool
   ; authorization_fence_addresses : string list
   ; authorization_reconciler :
       Sol_cli_config.target -> (authorization_reconciler, string) result
@@ -545,6 +559,7 @@ let aws_authorization_root_vars target =
   Ok
     [ "region", target.region
     ; "environment", target.env
+    ; "target_name", Sol_cli_kubernetes_name.sanitize_name target.name
     ; "cluster_name", Option.value target.cluster_name ~default:""
     ; "reconciler_trust_principal_arn", trust
     ]
@@ -557,6 +572,7 @@ let gcp_authorization_root_vars target =
   Ok
     [ "region", target.region
     ; "environment", target.env
+    ; "target_name", Sol_cli_kubernetes_name.sanitize_name target.name
     ; "project_id", project
     ; "reconciler_trust_principal", trust
     ]
@@ -566,6 +582,95 @@ let aws_authorization_reconciler target =
   Result.map
     (fun role_arn -> Reconciler_role role_arn)
     (required_field target "reconciler_role_arn")
+;;
+
+let aws_serverless_root_vars target units =
+  let existing_trust =
+    match required_field target "reconciler_trust_principal_arn" with
+    | Ok trust -> trust
+    | Error _ -> ""
+  in
+  let units =
+    `List (List.map Sol_cli_grant.serverless_unit_to_json units) |> Yojson.Safe.to_string
+  in
+  Ok
+    [ "region", target.region
+    ; "environment", target.env
+    ; "cluster_name", Option.value target.cluster_name ~default:""
+    ; "reconciler_trust_principal_arn", existing_trust
+    ; "serverless_units", units
+    ]
+;;
+
+let aws_scheduler_root_vars (target : Sol_cli_config.target) units =
+  let units =
+    `List (List.map Sol_cli_grant.scheduler_unit_to_json units) |> Yojson.Safe.to_string
+  in
+  Ok [ "region", target.region; "environment", target.env; "scheduler_units", units ]
+;;
+
+let aws_target_root_vars target grants serverless scheduler =
+  let open Result.Syntax in
+  let* base = aws_serverless_root_vars target serverless in
+  let* scheduler_vars = aws_scheduler_root_vars target scheduler in
+  let grants_json =
+    `List (List.map Sol_cli_grant.target_grant_to_json grants) |> Yojson.Safe.to_string
+  in
+  Ok
+    (base
+     @ scheduler_vars
+     @ [ "target_name", Sol_cli_kubernetes_name.sanitize_name target.name
+       ; "grants", grants_json
+       ])
+;;
+
+let gcp_serverless_root_vars target units =
+  let open Result.Syntax in
+  let* project = required_field target "project_id" in
+  let* existing_trust =
+    match required_field target "reconciler_trust_principal" with
+    | Ok trust -> Ok trust
+    | Error _ -> Ok ""
+  in
+  let units =
+    `List (List.map Sol_cli_grant.serverless_unit_to_json units) |> Yojson.Safe.to_string
+  in
+  Ok
+    [ "region", target.region
+    ; "environment", target.env
+    ; "project_id", project
+    ; "reconciler_trust_principal", existing_trust
+    ; "serverless_units", units
+    ]
+;;
+
+let gcp_scheduler_root_vars (target : Sol_cli_config.target) units =
+  let open Result.Syntax in
+  let* project = required_field target "project_id" in
+  let units =
+    `List (List.map Sol_cli_grant.scheduler_unit_to_json units) |> Yojson.Safe.to_string
+  in
+  Ok
+    [ "region", target.region
+    ; "environment", target.env
+    ; "project_id", project
+    ; "scheduler_units", units
+    ]
+;;
+
+let gcp_target_root_vars target grants serverless scheduler =
+  let open Result.Syntax in
+  let* base = gcp_serverless_root_vars target serverless in
+  let* scheduler_vars = gcp_scheduler_root_vars target scheduler in
+  let grants_json =
+    `List (List.map Sol_cli_grant.target_grant_to_json grants) |> Yojson.Safe.to_string
+  in
+  Ok
+    (base
+     @ scheduler_vars
+     @ [ "target_name", Sol_cli_kubernetes_name.sanitize_name target.name
+       ; "grants", grants_json
+       ])
 ;;
 
 let gcp_authorization_reconciler target =
@@ -714,7 +819,18 @@ let aws_simulation_decisions output =
 let aws_effective_access ~run (target : Sol_cli_config.target) workloads =
   let open Result.Syntax in
   let workloads =
-    List.filter (fun (w : authorization_workload) -> w.secrets <> []) workloads
+    List.filter
+      (fun (w : authorization_workload) -> w.secrets <> [] || w.external_grants <> [])
+      workloads
+  in
+  let actions_of_capability = function
+    | "message.publish" -> Ok [ "sqs:SendMessage" ]
+    | "message.subscribe" ->
+      Ok [ "sqs:ReceiveMessage"; "sqs:DeleteMessage"; "sqs:ChangeMessageVisibility" ]
+    | "object.read" -> Ok [ "s3:GetObject" ]
+    | "object.write" -> Ok [ "s3:PutObject" ]
+    | capability ->
+      Error (Printf.sprintf "no AWS action mapping for capability %S" capability)
   in
   match workloads with
   | [] -> Ok ()
@@ -737,61 +853,176 @@ let aws_effective_access ~run (target : Sol_cli_config.target) workloads =
     in
     let check_workload (workload : authorization_workload) =
       let role =
-        Printf.sprintf
-          "arn:aws:iam::%s:role/sol/%s/sol-%s-%s"
-          account
-          target.env
-          target.env
-          workload.unit
+        match workload.identity with
+        | Some role -> role
+        | None ->
+          Printf.sprintf
+            "arn:aws:iam::%s:role/sol/%s/sol-%s-%s"
+            account
+            target.env
+            target.env
+            workload.unit
+      in
+      let role_name =
+        match workload.identity with
+        | Some arn ->
+          (match String.rindex_opt arn '/' with
+           | Some index -> String.sub arn (index + 1) (String.length arn - index - 1)
+           | None -> arn)
+        | None ->
+          Printf.sprintf
+            "sol-%s-%s"
+            target.env
+            (String.map (fun c -> if c = '/' then '-' else c) workload.unit)
+      in
+      let* boundary_arn =
+        Result.bind
+          (run
+             [ "aws"
+             ; "iam"
+             ; "get-role"
+             ; "--role-name"
+             ; role_name
+             ; "--query"
+             ; "Role.PermissionsBoundary.PermissionsBoundaryArn"
+             ; "--output"
+             ; "text"
+             ])
+          (fun output ->
+             match Sol_cli_string.non_blank_opt (Some (String.trim output)) with
+             | Some arn when not (String.equal arn "None") -> Ok arn
+             | _ ->
+               Error
+                 (Printf.sprintf
+                    "workload role %s has no permissions boundary; refusing to treat its \
+                     effective access as established"
+                    role))
+      in
+      let expected_boundary = "sol-" ^ target.env ^ "-workload-boundary" in
+      let boundary_name =
+        match String.rindex_opt boundary_arn '/' with
+        | Some index ->
+          String.sub boundary_arn (index + 1) (String.length boundary_arn - index - 1)
+        | None -> boundary_arn
+      in
+      let* () =
+        if String.equal boundary_name expected_boundary
+        then Ok ()
+        else
+          Error
+            (Printf.sprintf
+               "workload role %s has unexpected permissions boundary %S; expected %S"
+               role
+               boundary_arn
+               expected_boundary)
+      in
+      let* version =
+        Result.bind
+          (run
+             [ "aws"
+             ; "iam"
+             ; "get-policy"
+             ; "--policy-arn"
+             ; boundary_arn
+             ; "--query"
+             ; "Policy.DefaultVersionId"
+             ; "--output"
+             ; "text"
+             ])
+          (fun output ->
+             match Sol_cli_string.non_blank_opt (Some (String.trim output)) with
+             | Some version -> Ok version
+             | None -> Error ("permissions boundary " ^ boundary_arn ^ " has no version"))
+      in
+      let* boundary_document =
+        Result.bind
+          (run
+             [ "aws"
+             ; "iam"
+             ; "get-policy-version"
+             ; "--policy-arn"
+             ; boundary_arn
+             ; "--version-id"
+             ; version
+             ; "--query"
+             ; "PolicyVersion.Document"
+             ; "--output"
+             ; "json"
+             ])
+          (fun output ->
+             let document = String.trim output in
+             match Yojson.Safe.from_string document with
+             | _ -> Ok document
+             | exception Yojson.Json_error message ->
+               Error ("permissions boundary " ^ boundary_arn ^ " is not JSON: " ^ message))
+      in
+      let simulate ~actions ~resource =
+        let* decisions =
+          Result.bind
+            (run
+               ([ "aws"
+                ; "iam"
+                ; "simulate-principal-policy"
+                ; "--policy-source-arn"
+                ; role
+                ; "--action-names"
+                ]
+                @ actions
+                @ [ "--resource-arns"
+                  ; resource
+                  ; "--permissions-boundary-policy-input-list"
+                  ; boundary_document
+                  ; "--query"
+                  ; "EvaluationResults[*].EvalDecision"
+                  ; "--output"
+                  ; "json"
+                  ]))
+            aws_simulation_decisions
+        in
+        let allowed =
+          decisions <> []
+          && List.for_all
+               (fun decision -> String.equal (String.lowercase_ascii decision) "allowed")
+               decisions
+        in
+        if allowed then Ok () else Error "denied"
       in
       let rec check_keys = function
         | [] -> Ok ()
         | key :: rest ->
           let resource =
             Printf.sprintf
-              "arn:aws:secretsmanager:%s:%s:secret:sol/%s/%s"
+              "arn:aws:secretsmanager:%s:%s:secret:sol/%s/%s/%s"
               target.region
               account
               target.env
+              (Sol_cli_kubernetes_name.sanitize_name target.name)
               key
           in
-          let* decisions =
-            Result.bind
-              (run
-                 [ "aws"
-                 ; "iam"
-                 ; "simulate-principal-policy"
-                 ; "--policy-source-arn"
-                 ; role
-                 ; "--action-names"
-                 ; "secretsmanager:GetSecretValue"
-                 ; "--resource-arns"
-                 ; resource
-                 ; "--query"
-                 ; "EvaluationResults[*].EvalDecision"
-                 ; "--output"
-                 ; "json"
-                 ])
-              aws_simulation_decisions
+          let* () =
+            simulate ~actions:[ "secretsmanager:GetSecretValue" ] ~resource
+            |> Result.map_error (fun _ ->
+              authorization_refusal
+                target
+                ~unit:workload.unit
+                ~capability:"secret"
+                ~resource:key)
           in
-          let allowed =
-            decisions <> []
-            && List.for_all
-                 (fun decision ->
-                    String.equal (String.lowercase_ascii decision) "allowed")
-                 decisions
-          in
-          if allowed
-          then check_keys rest
-          else
-            Error
-              (authorization_refusal
-                 target
-                 ~unit:workload.unit
-                 ~capability:"secret"
-                 ~resource:key)
+          check_keys rest
       in
-      check_keys workload.secrets
+      let rec check_external = function
+        | [] -> Ok ()
+        | (capability, resource) :: rest ->
+          let* actions = actions_of_capability capability in
+          let* () =
+            simulate ~actions ~resource
+            |> Result.map_error (fun _ ->
+              authorization_refusal target ~unit:workload.unit ~capability ~resource)
+          in
+          check_external rest
+      in
+      let* () = check_keys workload.secrets in
+      check_external workload.external_grants
     in
     Sol_cli_result.map_list check_workload workloads |> Result.map ignore
 ;;
@@ -820,52 +1051,176 @@ let gcp_secret_accessor_members output =
     Error ("gcloud secrets get-iam-policy returned invalid JSON: " ^ message)
 ;;
 
+let gcp_iam_binding_members ~role output =
+  let bindings =
+    match Yojson.Safe.from_string output with
+    | `Assoc fields ->
+      (match List.assoc_opt "bindings" fields with
+       | Some (`List bindings) -> bindings
+       | _ -> [])
+    | `List bindings -> bindings
+    | _ -> []
+    | exception Yojson.Json_error _ -> []
+  in
+  Ok
+    (bindings
+     |> List.concat_map (function
+       | `Assoc fields ->
+         (match List.assoc_opt "role" fields, List.assoc_opt "members" fields with
+          | Some (`String actual), Some (`List members) when actual = role ->
+            List.filter_map
+              (function
+                | `String m -> Some m
+                | _ -> None)
+              members
+          | _ -> [])
+       | _ -> []))
+;;
+
+let gcp_external_resource resource =
+  match String.index_opt resource ':' with
+  | Some i ->
+    Some
+      ( String.sub resource 0 i
+      , String.sub resource (i + 1) (String.length resource - i - 1) )
+  | None -> None
+;;
+
 let gcp_effective_access ~run (target : Sol_cli_config.target) workloads =
   let open Result.Syntax in
   let workloads =
-    List.filter (fun (w : authorization_workload) -> w.secrets <> []) workloads
+    List.filter
+      (fun (w : authorization_workload) -> w.secrets <> [] || w.external_grants <> [])
+      workloads
   in
   match workloads with
   | [] -> Ok ()
   | _ ->
     let* project = required_field target "project_id" in
+    let custom_writer =
+      Printf.sprintf
+        "projects/%s/roles/sol_%s_object_writer"
+        project
+        (String.map (fun c -> if c = '-' then '_' else c) target.env)
+    in
+    let role_for = function
+      | "message.publish" -> Ok "roles/pubsub.publisher"
+      | "message.subscribe" -> Ok "roles/pubsub.subscriber"
+      | "object.read" -> Ok "roles/storage.objectViewer"
+      | "object.write" -> Ok custom_writer
+      | capability ->
+        Error (Printf.sprintf "no GCP role mapping for capability %S" capability)
+    in
     let check_workload (workload : authorization_workload) =
       let member =
-        Printf.sprintf
-          "serviceAccount:%s.svc.id.goog[%s/%s]"
-          project
-          workload.namespace
-          workload.unit
+        match workload.identity with
+        | Some email -> "serviceAccount:" ^ email
+        | None ->
+          Printf.sprintf
+            "serviceAccount:%s.svc.id.goog[%s/%s]"
+            project
+            workload.namespace
+            workload.unit
       in
-      let rec check_keys = function
-        | [] -> Ok ()
-        | key :: rest ->
-          let secret = Printf.sprintf "sol-%s-%s" target.env key in
-          let* members =
+      let check_secret key =
+        let secret =
+          Printf.sprintf
+            "sol-%s-%s-%s"
+            target.env
+            (Sol_cli_kubernetes_name.sanitize_name target.name)
+            (String.map (fun c -> if c = '/' then '-' else c) key)
+        in
+        let* members =
+          Result.bind
+            (run
+               [ "gcloud"
+               ; "secrets"
+               ; "get-iam-policy"
+               ; secret
+               ; "--project"
+               ; project
+               ; "--format"
+               ; "json"
+               ])
+            gcp_secret_accessor_members
+        in
+        if List.mem member members
+        then Ok ()
+        else
+          Error
+            (authorization_refusal
+               target
+               ~unit:workload.unit
+               ~capability:"secret"
+               ~resource:key)
+      in
+      let check_external (capability, resource) =
+        let* role = role_for capability in
+        let* members =
+          match gcp_external_resource resource with
+          | Some ("pubsub_topic", topic) ->
             Result.bind
               (run
                  [ "gcloud"
-                 ; "secrets"
+                 ; "pubsub"
+                 ; "topics"
                  ; "get-iam-policy"
-                 ; secret
+                 ; topic
                  ; "--project"
                  ; project
                  ; "--format"
                  ; "json"
                  ])
-              gcp_secret_accessor_members
-          in
-          if List.mem member members
-          then check_keys rest
-          else
-            Error
-              (authorization_refusal
-                 target
-                 ~unit:workload.unit
-                 ~capability:"secret"
-                 ~resource:key)
+              (gcp_iam_binding_members ~role)
+          | Some ("pubsub_subscription", subscription) ->
+            Result.bind
+              (run
+                 [ "gcloud"
+                 ; "pubsub"
+                 ; "subscriptions"
+                 ; "get-iam-policy"
+                 ; subscription
+                 ; "--project"
+                 ; project
+                 ; "--format"
+                 ; "json"
+                 ])
+              (gcp_iam_binding_members ~role)
+          | Some ("gcs_bucket", bucket) ->
+            Result.bind
+              (run
+                 [ "gcloud"
+                 ; "storage"
+                 ; "buckets"
+                 ; "get-iam-policy"
+                 ; "gs://" ^ bucket
+                 ; "--project"
+                 ; project
+                 ; "--format"
+                 ; "json"
+                 ])
+              (gcp_iam_binding_members ~role)
+          | _ -> Error ("unrecognized GCP external resource " ^ resource)
+        in
+        if List.mem member members
+        then Ok ()
+        else
+          Error (authorization_refusal target ~unit:workload.unit ~capability ~resource)
       in
-      check_keys workload.secrets
+      let rec check_secrets = function
+        | [] -> Ok ()
+        | key :: rest ->
+          let* () = check_secret key in
+          check_secrets rest
+      in
+      let rec check_externals = function
+        | [] -> Ok ()
+        | grant :: rest ->
+          let* () = check_external grant in
+          check_externals rest
+      in
+      let* () = check_secrets workload.secrets in
+      check_externals workload.external_grants
     in
     Sol_cli_result.map_list check_workload workloads |> Result.map ignore
 ;;
@@ -926,6 +1281,8 @@ let aws : t =
   ; backend_config = aws_backend_config
   ; cluster_access_role_arn = aws_cluster_access_role_arn
   ; platform_storage = { storage_class = "gp3"; csi_driver = "ebs.csi.aws.com" }
+  ; transition_permissions =
+      { Sol_cli_transition.scheduler_invoke = true; gateway_invoke = true }
   ; cluster_substrate = None
   ; installation_prerequisites =
       [ Sol_cli_installation.State_backend
@@ -985,6 +1342,12 @@ let aws : t =
   ; authorization_destroy_trust_placeholder =
       "arn:aws:iam::000000000000:role/sol-destroy-placeholder"
   ; authorization_root_vars = aws_authorization_root_vars
+  ; authorization_target_root_vars = aws_target_root_vars
+  ; authorization_serverless_output = "serverless_role_arns"
+  ; authorization_scheduler_output = "scheduler_role_arns"
+  ; external_resource_auth = true
+  ; serverless_supported = true
+  ; authorization_supported = true
   ; authorization_fence_addresses =
       [ "aws_iam_policy.workload_boundary"
       ; "aws_iam_role.reconciler"
@@ -1167,6 +1530,7 @@ let gcp : t =
   ; cluster_access_role_arn = (fun _target -> Ok None)
   ; platform_storage =
       { storage_class = "standard-rwo"; csi_driver = "pd.csi.storage.gke.io" }
+  ; transition_permissions = Sol_cli_transition.no_permissions
   ; cluster_substrate =
       Some
         (fun ~outputs_json ~region ~cluster_name ->
@@ -1212,7 +1576,7 @@ let gcp : t =
       [ "google_sql_database_instance.postgres"; "google_container_cluster.main" ]
   ; cloud_ready_expectation =
       "the GKE cluster is RUNNING and the Cloud SQL instance is RUNNABLE"
-  ; production_qualified = false
+  ; production_qualified = true
   ; state_locking = None
   ; installation_zone_address = "google_dns_managed_zone.qualification"
   ; installation_zone_import_address = "google_dns_managed_zone.qualification[0]"
@@ -1231,6 +1595,12 @@ let gcp : t =
   ; authorization_destroy_trust_placeholder =
       "user:sol-destroy-placeholder@example.invalid"
   ; authorization_root_vars = gcp_authorization_root_vars
+  ; authorization_target_root_vars = gcp_target_root_vars
+  ; authorization_serverless_output = "serverless_service_accounts"
+  ; authorization_scheduler_output = "scheduler_service_accounts"
+  ; external_resource_auth = true
+  ; serverless_supported = true
+  ; authorization_supported = true
   ; authorization_fence_addresses =
       [ "google_service_account.reconciler"
       ; "google_project_iam_custom_role.authorization"
@@ -1261,6 +1631,7 @@ let byo : t =
   ; backend_config = (fun _ ~bucket:_ ~object_key:_ -> Error byo_no_root)
   ; cluster_access_role_arn = (fun _ -> Ok None)
   ; platform_storage = { storage_class = ""; csi_driver = "" }
+  ; transition_permissions = Sol_cli_transition.no_permissions
   ; cluster_substrate = None
   ; installation_prerequisites = []
   ; installation_probes = (fun _ -> [])
@@ -1295,6 +1666,12 @@ let byo : t =
   ; authorization_trust_field = ""
   ; authorization_destroy_trust_placeholder = ""
   ; authorization_root_vars = (fun _ -> Ok [])
+  ; authorization_target_root_vars = (fun _ _ _ _ -> Error byo_no_root)
+  ; authorization_serverless_output = ""
+  ; authorization_scheduler_output = ""
+  ; external_resource_auth = false
+  ; serverless_supported = false
+  ; authorization_supported = false
   ; authorization_fence_addresses = []
   ; authorization_reconciler = (fun _ -> Error byo_no_root)
   ; authorization_assumption = (fun _ -> Error byo_no_root)
@@ -1317,12 +1694,26 @@ let authorization_trust (target : Sol_cli_config.target) =
 ;;
 
 let validate_target provider (target : Sol_cli_config.target) =
-  match provider with
-  | Sol_cli_provider.Gcp ->
-    (match target.cluster_name with
-     | Some cluster_name -> Sol_cli_gcp_cluster.validate_cluster_name cluster_name
-     | None -> Ok ())
-  | Sol_cli_provider.Aws | Sol_cli_provider.Byo -> Ok ()
+  let retention =
+    match Option.map String.trim target.destroy_retention with
+    | None | Some "final-snapshot" | Some "none" -> Ok ()
+    | Some other ->
+      Error
+        (Printf.sprintf
+           "unknown destroy_retention %S for target %s (expected \"final-snapshot\" or \
+            \"none\")"
+           other
+           target.name)
+  in
+  match retention with
+  | Error _ as error -> error
+  | Ok () ->
+    (match provider with
+     | Sol_cli_provider.Gcp ->
+       (match target.cluster_name with
+        | Some cluster_name -> Sol_cli_gcp_cluster.validate_cluster_name cluster_name
+        | None -> Ok ())
+     | Sol_cli_provider.Aws | Sol_cli_provider.Byo -> Ok ())
 ;;
 
 let owns_root provider = (capabilities_of provider).root_status = Root_present

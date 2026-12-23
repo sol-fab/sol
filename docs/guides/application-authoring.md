@@ -124,21 +124,53 @@ handler. Work that must outlive the process or run independently is handed to a 
 There is no fire-and-forget producer entry point in the framework, so a unit that produces
 events always has the delivery outcome in hand.
 
-### `-fn` — a scheduled function
+### `-fn` — a scheduled or HTTP function
 
 ```bash
 sol new fn billing/invoice      # creates app/billing/invoice_fn/
 ```
 
 The generated unit has a `run` function and a `sol.toml` whose `[service] schedule` (scaffolded
-as `"0 * * * *"`) is **required**: Sol reads the schedule from the unit's configuration and
-generates a Kubernetes `CronJob`, and a `-fn` without one is a plan error rather than an hourly
-job. That is the whole shape — *a function is `run : unit -> result`, the trigger is
-configuration* — and the walkthrough is in
-[TUTORIAL.md § *New scheduled function*](TUTORIAL.md#new-scheduled-function).
+as `"0 * * * *"`) makes it a **run-once** function: Sol reads the schedule from the unit's
+configuration and generates a Kubernetes `CronJob`. That is one trigger; a `-fn` without a
+trigger is a plan error.
 
-A function is ephemeral, so its metrics are pushed rather than scraped; the push contract is in
-[`sol-fn`](../../framework/ocaml/sol-fn/sol-fn.md).
+A second trigger turns the same primitive into a single HTTP handler without an application-owned
+HTTP server:
+
+```toml
+[service]
+http_path = "/quote"
+http_exposure = "public"    # public | internal
+```
+
+The application module implements `Fn.Make_http`'s one handler instead of `run` (see
+[`sol-fn`](../../framework/ocaml/sol-fn/sol-fn.md)). Sol deploys it as a Kubernetes
+Deployment + Service (+ Ingress when public), an AWS Lambda behind one target API
+Gateway, or a GCP Cloud Run service behind one target API Gateway, depending on the
+target's execution backend. All public HTTP functions in a target share one API
+endpoint and own distinct `http_path` routes. `http_exposure` is explicit:
+
+- **public** — the provider endpoint is the boundary; the handler receives anonymous requests.
+- **internal** — the endpoint is not internet-reachable (Kubernetes Service without an Ingress,
+  GCP Cloud Run `--ingress internal`) and the handler keeps Sol's workload-identity check, so
+  only a caller declared in `serverless_callers` / `calls` can invoke it. AWS has no
+  network-private function HTTP endpoint, so an internal HTTP function is refused on AWS rather
+  than exposed publicly under an internal label. Internal functions are not part of the
+  public shared API.
+
+A run-once function pushes metrics because it is ephemeral; an HTTP function is long-running and
+is scraped like a service. Use `sol local invoke <domain/name> [--event <file>]` for a run-once
+function; `sol local run` starts services, workers, and public HTTP functions. Internal HTTP
+functions require a deployed target's workload trust and are not run locally.
+
+### Durable tasks
+
+A durable task is a library hosted by a `-worker`, not a fourth primitive. It
+uses the Postgres `sol-jobs` queue locally and the provider-native queue on AWS
+(SQS + Lambda) or GCP (Pub/Sub push + Cloud Run). Reach for it when the work must
+happen eventually but does not need Kafka ordering or replay. See
+[`task-handlers.md`](task-handlers.md).
 
 ### Choosing
 
@@ -146,7 +178,8 @@ A function is ephemeral, so its metrics are pushed rather than scraped; the push
 |---|---|
 | A caller needs an answer now | `-svc` |
 | An event must be reacted to, at whatever pace, with retries | `-worker` |
-| A clock or a calendar triggers it | `-fn` |
+| A clock or a calendar triggers it | `-fn` (scheduled) |
+| An HTTP caller triggers it, but the unit owns no server | `-fn` (HTTP) |
 
 Most systems need all three: pluto serves `checkout_svc` and `charge_svc`, consumes with
 `notify_worker`, and a billing function would be the third shape rather than a variation of the
@@ -203,19 +236,23 @@ behavioural parity, not implementation parity**: the contract holds in all three
 TypeScript keeps the Node ecosystem underneath, the OCaml path keeps
 `kafka-eio`/`pg-eio`, and Rust uses its own curated crates.
 
-Pick for the team you have. Scaffolding supports all three languages; production-profile qualification remains limited:
+Pick for the team you have. Scaffolding supports all three languages and all
+three primitives; production-profile qualification remains limited:
 
 - **Scaffolding.** `sol new svc`, `sol new worker` and `sol new fn` support
-  `--language rust`; OCaml remains the default. `sol new svc` and `sol new worker`
-  support `--language typescript`; TypeScript `-fn` is still pending. Every
-  language shape uses the same workspace declaration and `sol check`.
-- **The production profile.** The production profile's preflight still refuses a TypeScript
-  or Rust workload, because its qualification evidence is not yet present; the state and the
-  remaining triggers are recorded in **FEAT-102**, the
-  [Rust capability inventory](../../internal/specs/rust-capability-inventory.md), and
-  [compatibility.md](../deployment/compatibility.md). The local path and the TypeScript golden
-  path (`FEAT-082`) work. Rust has no local golden path yet; its runtime gaps (worker
-  readiness, contract registration, jobs/outbox) are recorded there.
+  `--language typescript` and `--language rust`; OCaml remains the default.
+  Every language shape uses the same workspace declaration and `sol check`.
+- **The production profile.** ADR 0009 makes the profile cloud- and
+  language-neutral, so TypeScript is accepted by the preflight; live
+  qualification evidence remains a separate, tracked gap. Rust is a first-class
+  contract language but remains pre-qualification and is not yet accepted by
+  the production preflight; its state is recorded in the
+  [Rust capability inventory](../../internal/specs/rust-capability-inventory.md)
+  and
+  [compatibility.md](../deployment/compatibility.md). The local path and the
+  TypeScript golden path (`FEAT-082`) work. Rust has no local golden path yet;
+  its runtime gaps (worker readiness, contract registration, jobs/outbox) are
+  recorded there.
 
 Read the TypeScript demos as the worked examples: `order_svc` is the `-svc` shape and
 `fulfillment_worker` is the `-worker` shape, in the same workspace as the OCaml ones.
@@ -270,7 +307,8 @@ what the runtime guarantees and what it does not.
   [`sol-worker`](../../framework/ocaml/sol-worker/sol-worker.md),
   [`sol-fn`](../../framework/ocaml/sol-fn/sol-fn.md),
   [`sol-jobs`](../../framework/ocaml/sol-jobs/sol-jobs.md),
+  [`sol-task`](../../framework/ocaml/sol-task/sol-task.md),
   [`sol-obs`](../../framework/ocaml/sol-obs/sol-obs.md).
-- [`docs/guides/TUTORIAL.md`](TUTORIAL.md) — the same material as a walkthrough, from an empty
+- [`docs/guides/tutorial.md`](tutorial.md) — the same material as a walkthrough, from an empty
   directory to a running service.
 - [`docs/reference/cli.md`](../reference/cli.md) — every command and flag.

@@ -61,6 +61,31 @@ if ! bash internal/ci/check_ocamlformat.sh --all; then
   failed=1
 fi
 
+echo "fast checks: qualification scenario runner"
+if ! bash internal/qualification/scenarios/test-runner.sh; then
+  failed=1
+fi
+
+echo "fast checks: GCP external scenario plan"
+if ! bash internal/qualification/external-resources/gcp/phase1/test-scenario.sh; then
+  failed=1
+fi
+
+echo "fast checks: qualification scenario catalog"
+if ! python3 internal/qualification/scenarios/test-catalog.py; then
+  failed=1
+fi
+
+echo "fast checks: provider-backed secret scenario"
+if ! bash internal/qualification/secrets/test-scenario.sh; then
+  failed=1
+fi
+
+echo "fast checks: mixed qualification hooks"
+if ! bash internal/ci/test_mixed_qual_hooks.sh; then
+  failed=1
+fi
+
 echo "fast checks: source invariants"
 if ! bash internal/tooling/scripts/verify.sh static; then
   failed=1

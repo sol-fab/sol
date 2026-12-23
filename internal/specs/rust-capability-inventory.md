@@ -14,7 +14,7 @@ The verdict vocabulary is the one the TypeScript inventory uses:
 recorded here, not hidden behind an unqualified claim.
 
 These verdicts are implementation progress, not capability status.
-[ADR 0011](../../docs/architecture/adr/0011-platform-policy-and-language-adapters.md)
+[ADR 0013](../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md)
 defines the separate, evidence-derived status vocabulary. Until the shared
 [conformance suite](conformance/README.md) reports on Rust, its runtime
 capabilities are Experimental regardless of the verdict in this table.

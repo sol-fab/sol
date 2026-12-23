@@ -51,8 +51,10 @@ type service_spec =
   ; build_secret_keys : string list
   ; volumes : Sol_cli_toml.volume list
   ; schedule : string option
+  ; schedule_timezone : string option
   ; scheduled_concurrency : Sol_cli_toml.scheduled_concurrency
   ; backoff_limit : int
+  ; http : Sol_cli_toml.http_trigger option
   ; replicas : int
   ; availability : Sol_cli_availability.t
   ; consumes_kafka : bool
@@ -254,7 +256,10 @@ let release_rollout_to_string (spec : service_spec) =
    they cannot disagree about which object a workload's evidence belongs to. *)
 let resource_of_spec (spec : service_spec) : string =
   match spec.primitive with
-  | Fn -> "cronjob"
+  | Fn ->
+    (match spec.http with
+     | Some _ -> "deployment"
+     | None -> "cronjob")
   | Svc | Worker ->
     (match spec.progressive_delivery with
      | Some _ -> "rollout"
@@ -271,7 +276,7 @@ let external_secret_of_spec (spec : service_spec) : (string * string) option =
     List.exists
       (fun (_, source) ->
          match source with
-         | Sol_cli_manifest.Sol_managed -> false
+         | Sol_cli_manifest.Sol_managed | Provider _ -> false
          | External _ -> true
          | Target_kafka _ -> false)
       spec.secret_sources
@@ -300,12 +305,18 @@ let release_workload_of_spec (spec : service_spec) : Sol_cli_release_id.workload
       spec.secret_sources
       |> List.filter_map (fun (key, source) ->
         match source with
-        | Sol_cli_manifest.Sol_managed -> None
-        | External { store; key = remote_key } -> Some (key, store, remote_key)
-        | Target_kafka _ -> None)
+        | Sol_cli_manifest.Sol_managed | Provider _ | Target_kafka _ -> None
+        | External { store; key = remote_key } -> Some (key, store, remote_key))
   ; schedule = spec.schedule
+  ; schedule_timezone = spec.schedule_timezone
   ; scheduled_concurrency =
       Sol_cli_toml.scheduled_concurrency_to_string spec.scheduled_concurrency
+  ; http_path = Option.map (fun (http : Sol_cli_toml.http_trigger) -> http.path) spec.http
+  ; http_exposure =
+      Option.map
+        (fun (http : Sol_cli_toml.http_trigger) ->
+           Sol_cli_toml.http_exposure_to_string http.exposure)
+        spec.http
   ; backoff_limit = spec.backoff_limit
   ; replicas = spec.replicas
   ; availability = Sol_cli_availability.to_string spec.availability
@@ -462,6 +473,23 @@ let to_json t =
       ; "image", `String s.image
       ; "config", `Assoc (List.map (fun (k, v) -> k, `String v) s.config)
       ; "secret_keys", `List (List.map (fun (k, _) -> `String k) s.secrets)
+      ; ( "secret_sources"
+        , `List
+            (s.secret_sources
+             |> List.filter_map (fun (key, source) ->
+               match source with
+               | Sol_cli_manifest.Provider { secret } ->
+                 Some
+                   (`Assoc
+                       [ "key", `String key
+                       ; "authority", `String "provider"
+                       ; ( "provider"
+                         , `String
+                             (Sol_cli_provider_secret.provider_to_string secret.provider)
+                         )
+                       ; "reference", `String (Sol_cli_provider_secret.reference secret)
+                       ])
+               | Sol_managed | External _ | Target_kafka _ -> None)) )
       ; "build_secret_keys", `List (List.map (fun k -> `String k) s.build_secret_keys)
       ; ( "volumes"
         , `List
@@ -890,6 +918,35 @@ let validate_availability (spec : service_spec) =
     | (Svc | Worker), [], _ -> Ok ())
 ;;
 
+let validate_unique_provider_names (specs : service_spec list) =
+  let seen = Hashtbl.create (List.length specs) in
+  let rec loop = function
+    | [] -> Ok ()
+    | (spec : service_spec) :: rest ->
+      let namespace = namespace_to_string spec.namespace in
+      let name = k8s_name_to_string spec.k8s_name in
+      let key = namespace ^ "/" ^ name in
+      (match Hashtbl.find_opt seen key with
+       | None ->
+         Hashtbl.add seen key (spec.domain ^ "/" ^ spec.source_name);
+         loop rest
+       | Some first ->
+         Error
+           (Invalid_kubernetes_name
+              { field = "normalized name"
+              ; value = key
+              ; message =
+                  Printf.sprintf
+                    "%s and %s normalize to the same provider object; refusing to plan \
+                     two                      workloads onto one \
+                     Deployment/Service/Secret"
+                    first
+                    (spec.domain ^ "/" ^ spec.source_name)
+              }))
+  in
+  loop specs
+;;
+
 let primitive_of_manifest = function
   | Sol_cli_manifest.Svc -> Svc
   | Sol_cli_manifest.Worker -> Worker
@@ -1033,6 +1090,121 @@ let database_for_uses ~target ~database uses =
   | _ -> Sol_cli_resource_binding.No_postgres_use
 ;;
 
+let validate_http_triggers (specs : service_spec list) =
+  specs
+  |> Sol_cli_result.map_list (fun (spec : service_spec) ->
+    let name = spec.source_name in
+    match spec.primitive, spec.http with
+    | (Svc | Worker), Some _ ->
+      Error
+        (Invalid_service_call
+           { service = name
+           ; ref = "http_path"
+           ; message =
+               Printf.sprintf
+                 "workload %s declares http_path but is not a -fn"
+                 spec.source_name
+           })
+    | Fn, Some http ->
+      if http.exposure = Sol_cli_toml.Http_internal && spec.called_by = []
+      then
+        Error
+          (Invalid_service_call
+             { service = name
+             ; ref = "called_by"
+             ; message =
+                 Printf.sprintf
+                   "internal HTTP function %s requires at least one called_by edge; an \
+                    internal endpoint with no declared caller is not reachable"
+                   spec.source_name
+             })
+      else if spec.language = Some Sol_cli_compat.Typescript
+      then
+        Error
+          (Invalid_service_call
+             { service = name
+             ; ref = "http_path"
+             ; message =
+                 Printf.sprintf
+                   "workload %s declares http_path, but the TypeScript framework has no \
+                    HTTP-function runtime"
+                   spec.source_name
+             })
+      else Ok ()
+    | _ -> Ok ())
+  |> Result.map ignore
+;;
+
+let is_http_function (spec : service_spec) =
+  match spec.primitive, spec.http with
+  | Fn, Some _ -> true
+  | _ -> false
+;;
+
+let validate_public_http_routes (specs : service_spec list) =
+  let public_http =
+    List.filter
+      (fun (spec : service_spec) ->
+         is_http_function spec
+         && List.exists
+              (fun (http : Sol_cli_toml.http_trigger) ->
+                 http.exposure = Sol_cli_toml.Http_public)
+              (Option.to_list spec.http))
+      specs
+  in
+  match public_http with
+  | [] -> Ok ()
+  | first :: rest ->
+    let host (spec : service_spec) =
+      Option.map Sol_cli_toml.hostname_to_string spec.ingress_host
+    in
+    let expected_host = host first in
+    let* () =
+      match List.find_opt (fun spec -> host spec <> expected_host) rest with
+      | None -> Ok ()
+      | Some spec ->
+        Error
+          (Invalid_service_call
+             { service = spec.source_name
+             ; ref = "ingress_host"
+             ; message =
+                 Printf.sprintf
+                   "public HTTP functions compose into one Kubernetes API and must \
+                    declare the same ingress_host; %s differs from %s"
+                   spec.source_name
+                   first.source_name
+             })
+    in
+    let seen = Hashtbl.create (List.length public_http) in
+    let rec loop = function
+      | [] -> Ok ()
+      | (spec : service_spec) :: rest ->
+        let path =
+          match spec.http with
+          | Some (http : Sol_cli_toml.http_trigger) -> http.path
+          | None -> ""
+        in
+        (match Hashtbl.find_opt seen path with
+         | Some owner ->
+           Error
+             (Invalid_service_call
+                { service = spec.source_name
+                ; ref = path
+                ; message =
+                    Printf.sprintf
+                      "public HTTP functions %s and %s declare the same route %S; one \
+                       shared API needs one owner per path"
+                      owner
+                      spec.source_name
+                      path
+                })
+         | None ->
+           Hashtbl.add seen path spec.source_name;
+           loop rest)
+    in
+    loop public_http
+;;
+
 let of_services_result
       ~workspace
       ~env
@@ -1045,6 +1217,7 @@ let of_services_result
       ?target
       ~database
       ?kafka
+      ?(telemetry_env = [])
       services
   =
   let* () =
@@ -1166,6 +1339,71 @@ let of_services_result
         (Invalid_service_call
            { service = caller; ref; message = "expected domain/service_name" })
   in
+  let external_resource_config service_name =
+    match declared with
+    | None -> Ok []
+    | Some cfg ->
+      let* () =
+        Sol_cli_resource_binding.validate_external_bindings
+          ~provider:Sol_cli_provider.Aws
+          ~declared:cfg
+          ~service_name
+        |> Result.map_error (fun message -> Invalid_resource_binding message)
+      in
+      let* service =
+        match
+          cfg.Sol_cli_config.services
+          |> List.find_opt (fun (service : Sol_cli_config.service) ->
+            String.equal service.name service_name)
+        with
+        | Some service -> Ok service
+        | None ->
+          Ok
+            { Sol_cli_config.name = service_name
+            ; typ = None
+            ; path = None
+            ; uses = []
+            ; scale_min = None
+            ; scale_max = None
+            ; language = None
+            ; omit = false
+            }
+      in
+      let* pairs =
+        service.Sol_cli_config.uses
+        |> Sol_cli_result.map_list (fun ref ->
+          match Sol_cli_resource_binding.resource_name_of_ref ref with
+          | None -> Ok []
+          | Some name ->
+            (match
+               cfg.Sol_cli_config.resources
+               |> List.find_opt (fun (resource : Sol_cli_config.resource) ->
+                 String.equal resource.name name)
+             with
+             | None -> Ok []
+             | Some resource ->
+               (match resource.typ with
+                | Some ("queue" | "object_store") ->
+                  (match resource.binding with
+                   | Some binding
+                     when binding.ownership = Sol_cli_config.Ownership_external ->
+                     Ok binding.connection
+                   | Some _ ->
+                     Error
+                       (Invalid_resource_binding
+                          (Printf.sprintf
+                             "resource %S is managed; external %s bindings are the \
+                              only                               supported shape today"
+                             name
+                             (Option.value resource.typ ~default:"resource")))
+                   | None ->
+                     Error
+                       (Invalid_resource_binding
+                          (Printf.sprintf "external resource %S has no binding" name)))
+                | _ -> Ok [])))
+      in
+      Ok (List.concat pairs)
+  in
   let to_spec (svc, toml) =
     let* k8s_name = k8s_name_result svc.Sol_cli_manifest.name in
     let* namespace = namespace_result ~workspace ~domain:svc.Sol_cli_manifest.domain in
@@ -1199,22 +1437,32 @@ let of_services_result
              })
     in
     let* schedule =
-      match primitive with
-      | Fn ->
-        (match toml.schedule with
-         | Some schedule -> Ok (Some schedule)
-         | None ->
-           Error
-             (Toml_error
-                (Sol_cli_toml.Validation
-                   { path = Sol_cli_workspace.at_root (Filename.concat svc.dir "sol.toml")
-                   ; message =
-                       Printf.sprintf
-                         "sol.toml: [service] schedule is required for the -fn %S (e.g. \
-                          schedule = \"0 3 * * *\")"
-                         svc.name
-                   })))
-      | _ -> Ok None
+      match primitive, toml.schedule, toml.http with
+      | Fn, Some schedule, None -> Ok (Some schedule)
+      | Fn, None, Some _ -> Ok None
+      | Fn, Some _, Some _ ->
+        Error
+          (Toml_error
+             (Sol_cli_toml.Validation
+                { path = Sol_cli_workspace.at_root (Filename.concat svc.dir "sol.toml")
+                ; message =
+                    Printf.sprintf
+                      "sol.toml: the -fn %S declares both schedule and http_path; set \
+                       exactly one trigger"
+                      svc.name
+                }))
+      | Fn, None, None ->
+        Error
+          (Toml_error
+             (Sol_cli_toml.Validation
+                { path = Sol_cli_workspace.at_root (Filename.concat svc.dir "sol.toml")
+                ; message =
+                    Printf.sprintf
+                      "sol.toml: [service] schedule or http_path is required for the -fn \
+                       %S"
+                      svc.name
+                }))
+      | _, _, _ -> Ok None
     in
     let replicas =
       match sol_yml_replicas_override ~declared ~service_name:svc.name with
@@ -1236,6 +1484,7 @@ let of_services_result
       | _ -> []
     in
     let service_config = List.remove_assoc "SOL_KAFKA_DURABILITY" toml.env_config in
+    let* external_config = external_resource_config svc.name in
     let language = sol_yml_language ~declared ~service_name:svc.name in
     let spec =
       { domain = svc.domain
@@ -1249,15 +1498,19 @@ let of_services_result
           kafka_security_config
           @ kafka_durability_config
           @ service_config
+          @ external_config
+          @ telemetry_env
           @ List.map (fun (c : service_call) -> c.env_var, c.url) calls
       ; secrets = List.map (fun key -> key, "") toml.secret_keys
       ; secret_sources = []
       ; build_secret_keys = toml.build_secret_keys
       ; volumes = toml.volumes
       ; schedule
+      ; schedule_timezone = toml.schedule_timezone
       ; scheduled_concurrency =
           Option.value toml.scheduled_concurrency ~default:default_scheduled_concurrency
       ; backoff_limit = Option.value toml.backoff_limit ~default:default_backoff_limit
+      ; http = toml.http
       ; replicas
       ; availability = Option.value toml.availability ~default:Sol_cli_availability.Single
       ; consumes_kafka
@@ -1299,6 +1552,7 @@ let of_services_result
     List.filter (fun (svc, _) -> List.mem (selection_key svc) selection_keys) loaded
   in
   let* resolved_services = collect [] deployable in
+  let* () = validate_unique_provider_names resolved_services in
   let* workspace_services = collect [] loaded in
   let resolved_services =
     resolved_services
@@ -1329,6 +1583,8 @@ let of_services_result
       in
       { svc with called_by })
   in
+  let* () = validate_http_triggers resolved_services in
+  let* () = validate_public_http_routes resolved_services in
   let contract = contract_of_facts facts.Sol_cli_workspace_model.events in
   let release_id =
     Sol_cli_release_id.of_content

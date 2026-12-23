@@ -295,8 +295,10 @@ let sample_plan () : Sol_cli_deployment_plan.t =
     ; build_secret_keys = [ "BUILD_REGISTRY_TOKEN" ]
     ; volumes = []
     ; schedule = None
+    ; schedule_timezone = None
     ; scheduled_concurrency = Sol_cli_toml.Allow
     ; backoff_limit = 3
+    ; http = None
     ; replicas = 2
     ; availability = Sol_cli_availability.Single
     ; consumes_kafka = false
@@ -762,8 +764,10 @@ let make_worker_spec name domain =
   ; build_secret_keys = []
   ; volumes = []
   ; schedule = None
+  ; schedule_timezone = None
   ; scheduled_concurrency = Sol_cli_toml.Allow
   ; backoff_limit = 3
+  ; http = None
   ; replicas = 1
   ; availability = Sol_cli_availability.Single
   ; consumes_kafka = false
@@ -1142,6 +1146,49 @@ let test_to_json_consumer_groups_present () =
   assert (
     let re = Str.regexp "myworkspace.comms.notify_worker" in
     matches_regex re s)
+;;
+
+let test_duplicate_normalized_provider_names_fail () =
+  let tmp = Filename.temp_dir "sol_test_plan_name_collision" "" in
+  with_cwd tmp (fun () ->
+    mkdirs "app/payments/Foo_svc";
+    mkdirs "app/payments/foo_svc";
+    write_file "app/payments/Foo_svc/sol.toml" "[infra.deploy]\n";
+    write_file "app/payments/foo_svc/sol.toml" "[infra.deploy]\n";
+    let env : Sol_cli_deployment_plan.env_config =
+      { name = "local"
+      ; mode = Sol_cli_deployment_plan.Local
+      ; registry = "sol-registry:5000"
+      ; image_tag = "dev"
+      ; env = None
+      ; region = None
+      ; base_domain = None
+      ; cluster_issuer = "letsencrypt-prod"
+      }
+    in
+    let service name dir : Sol_cli_manifest.service =
+      { domain = "payments"; name; primitive = Sol_cli_manifest.Svc; dir }
+    in
+    match
+      Sol_cli_deployment_plan.of_services_result
+        ~database:Sol_cli_resource_binding.No_postgres
+        ~platform_shape:Sol_cli_profile.Local
+        ~workspace:"myworkspace"
+        ~env
+        ~facts:(facts ())
+        [ service "Foo_svc" "app/payments/Foo_svc"
+        ; service "foo_svc" "app/payments/foo_svc"
+        ]
+    with
+    | Error (Sol_cli_deployment_plan.Invalid_kubernetes_name { message; _ }) ->
+      Windtrap.is_true
+        ~msg:"the refusal names the normalized collision"
+        (Sol_cli_string.contains ~needle:"normalize" message)
+    | Ok _ -> Windtrap.fail "two units normalized to the same provider name"
+    | Error e ->
+      Windtrap.failf
+        "expected a normalized-name refusal, got %s"
+        (Sol_cli_deployment_plan.plan_error_to_string e))
 ;;
 
 let test_of_services_result_surfaces_toml_parse_error () =
@@ -1563,7 +1610,9 @@ let test_fn_without_schedule_is_a_plan_error toml () =
       Windtrap.bool
       ~msg:"names the missing key"
       true
-      (matches_regex (Str.regexp_string "[service] schedule is required") msg)
+      (matches_regex
+         (Str.regexp_string "[service] schedule or http_path is required")
+         msg)
 ;;
 
 let test_function_volume_fails () =
@@ -2140,6 +2189,10 @@ let%test
     "consumer_groups: a group the workspace no longer declares is not reported (BUG-088)"
   =
   test_a_group_the_workspace_no_longer_declares_is_not_reported ()
+;;
+
+let%test "of_services: normalized provider-name collisions fail" =
+  test_duplicate_normalized_provider_names_fail ()
 ;;
 
 let%test "of_services: returns typed TOML parse error" =
@@ -2851,4 +2904,202 @@ let test_kafka_delivery_is_scoped_to_declared_consumers () =
 
 let%test "Kafka delivery follows only declared consumers, never the profile" =
   test_kafka_delivery_is_scoped_to_declared_consumers ()
+;;
+
+let test_telemetry_env_reaches_the_service_spec () =
+  let tmp = Filename.temp_dir "sol_test_plan_telemetry" "" in
+  with_cwd tmp (fun () ->
+    mkdirs charge_svc_service.dir;
+    write_file (Filename.concat charge_svc_service.dir "sol.toml") "";
+    match
+      Sol_cli_deployment_plan.of_services_result
+        ~database:Sol_cli_resource_binding.No_postgres
+        ~platform_shape:Sol_cli_profile.Local
+        ~workspace:"myworkspace"
+        ~env:deploy_env
+        ~facts:(facts ())
+        ~inventory:[ charge_svc_service ]
+        ~telemetry_env:[ "TEMPO_URL", "https://otlp.example.com/v1/traces" ]
+        [ charge_svc_service ]
+    with
+    | Ok plan ->
+      let spec = List.hd plan.Sol_cli_deployment_plan.services in
+      (match List.assoc_opt "TEMPO_URL" spec.config with
+       | Some url ->
+         check_string
+           "external trace endpoint reaches the workload"
+           "https://otlp.example.com/v1/traces"
+           url
+       | None -> Windtrap.fail "TEMPO_URL was dropped from the service config")
+    | Error err -> Windtrap.fail (Sol_cli_deployment_plan.plan_error_to_string err))
+;;
+
+let%test "external trace endpoint reaches the workload" =
+  test_telemetry_env_reaches_the_service_spec ()
+;;
+
+let external_storage_config : Sol_cli_config.t =
+  { project = Some "ws"
+  ; target = Result.get_ok (Sol_cli_config.parse_target "prod/aws/us-east-1")
+  ; resources =
+      [ { name = "jobs"
+        ; typ = Some "queue"
+        ; partition_key = None
+        ; sort_key = None
+        ; indexes = []
+        ; size = None
+        ; omit = false
+        ; binding =
+            Some
+              { Sol_cli_config.ownership = Sol_cli_config.Ownership_external
+              ; store = Some "external"
+              ; keys = []
+              ; connection =
+                  [ "QUEUE_ARN", "arn:aws:sqs:us-east-1:123:jobs"
+                  ; "QUEUE_URL", "https://sqs.example.com/jobs"
+                  ; "QUEUE_ENDPOINT", "https://sqs.example.com/jobs"
+                  ; "QUEUE_NAME", "jobs"
+                  ]
+              ; credentials = []
+              }
+        }
+      ; { name = "uploads"
+        ; typ = Some "object_store"
+        ; partition_key = None
+        ; sort_key = None
+        ; indexes = []
+        ; size = None
+        ; omit = false
+        ; binding =
+            Some
+              { Sol_cli_config.ownership = Sol_cli_config.Ownership_external
+              ; store = Some "external"
+              ; keys = []
+              ; connection =
+                  [ "OBJECT_ARN", "arn:aws:s3:::uploads/*"
+                  ; "OBJECT_ENDPOINT", "https://objects.example.com"
+                  ; "OBJECT_BUCKET", "uploads"
+                  ]
+              ; credentials = []
+              }
+        }
+      ]
+  ; services =
+      [ { Sol_cli_config.name = "charge_svc"
+        ; typ = None
+        ; path = None
+        ; uses = [ "jobs"; "uploads" ]
+        ; scale_min = None
+        ; scale_max = None
+        ; language = None
+        ; omit = false
+        }
+      ]
+  }
+;;
+
+let test_external_object_store_connection_reaches_the_spec () =
+  let tmp = Filename.temp_dir "sol_test_external_store" "" in
+  with_cwd tmp (fun () ->
+    mkdirs charge_svc_service.dir;
+    write_file (Filename.concat charge_svc_service.dir "sol.toml") "";
+    match
+      Sol_cli_deployment_plan.of_services_result
+        ~database:Sol_cli_resource_binding.No_postgres
+        ~platform_shape:Sol_cli_profile.Local
+        ~workspace:"myworkspace"
+        ~env:deploy_env
+        ~facts:(facts ())
+        ~declared:(Sol_cli_config.declared_of_config external_storage_config)
+        ~inventory:[ charge_svc_service ]
+        ~telemetry_env:[ "TEMPO_URL", "https://otlp.example.com" ]
+        [ charge_svc_service ]
+    with
+    | Ok plan ->
+      let spec = List.hd plan.Sol_cli_deployment_plan.services in
+      Windtrap.equal
+        (Windtrap.option Windtrap.string)
+        ~msg:"external object-store endpoint reaches the workload"
+        (Some "https://objects.example.com")
+        (List.assoc_opt "OBJECT_ENDPOINT" spec.config);
+      Windtrap.equal
+        (Windtrap.option Windtrap.string)
+        ~msg:"external queue endpoint reaches the workload"
+        (Some "https://sqs.example.com/jobs")
+        (List.assoc_opt "QUEUE_ENDPOINT" spec.config);
+      Windtrap.equal
+        (Windtrap.option Windtrap.string)
+        ~msg:"observability and storage compose in one spec"
+        (Some "https://otlp.example.com")
+        (List.assoc_opt "TEMPO_URL" spec.config)
+    | Error err -> Windtrap.fail (Sol_cli_deployment_plan.plan_error_to_string err))
+;;
+
+let%test "external object-store connection reaches the workload" =
+  test_external_object_store_connection_reaches_the_spec ()
+;;
+
+let composed_backend_config : Sol_cli_config.t =
+  { external_storage_config with
+    services =
+      [ { Sol_cli_config.name = "probe_fn"
+        ; typ = None
+        ; path = None
+        ; uses = [ "jobs"; "uploads" ]
+        ; scale_min = None
+        ; scale_max = None
+        ; language = None
+        ; omit = false
+        }
+      ]
+  }
+;;
+
+let test_scheduled_fn_composes_backends () =
+  let tmp = Filename.temp_dir "sol_test_composed_backends" "" in
+  with_cwd tmp (fun () ->
+    let fn =
+      { (worker_unit ~domain:"ops" ~name:"probe_fn") with
+        Sol_cli_manifest.primitive = Sol_cli_manifest.Fn
+      }
+    in
+    mkdirs fn.dir;
+    write_file (Filename.concat fn.dir "sol.toml") "[service]\nschedule = \"0 * * * *\"\n";
+    match
+      Sol_cli_deployment_plan.of_services_result
+        ~database:Sol_cli_resource_binding.No_postgres
+        ~platform_shape:Sol_cli_profile.Local
+        ~workspace:"myworkspace"
+        ~env:deploy_env
+        ~facts:(facts ())
+        ~declared:(Sol_cli_config.declared_of_config composed_backend_config)
+        ~inventory:[ fn ]
+        ~telemetry_env:[ "TEMPO_URL", "https://otlp.example.com" ]
+        [ fn ]
+    with
+    | Ok plan ->
+      let spec = List.hd plan.Sol_cli_deployment_plan.services in
+      Windtrap.equal
+        (Windtrap.option Windtrap.string)
+        ~msg:"scheduled fn keeps its schedule"
+        (Some "0 * * * *")
+        spec.schedule;
+      List.iter
+        (fun key ->
+           Windtrap.equal
+             (Windtrap.option Windtrap.string)
+             ~msg:("scheduled fn receives " ^ key)
+             (Some
+                (if String.equal key "TEMPO_URL"
+                 then "https://otlp.example.com"
+                 else "present"))
+             (List.assoc_opt key spec.config
+              |> Option.map (fun value ->
+                if String.equal key "TEMPO_URL" then value else "present")))
+        [ "TEMPO_URL"; "QUEUE_ENDPOINT"; "OBJECT_ENDPOINT" ]
+    | Error err -> Windtrap.fail (Sol_cli_deployment_plan.plan_error_to_string err))
+;;
+
+let%test "scheduled fn composes queue, storage, and observability" =
+  test_scheduled_fn_composes_backends ()
 ;;

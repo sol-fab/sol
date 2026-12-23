@@ -113,8 +113,11 @@ Core language conformance runs one adapter at a time, for example
 Each adapter needs its language toolchain; the result documents are the
 authoritative conformance evidence.
 
-Required GitHub CI is authoritative for merge. Live cloud qualification is separate from
-ordinary development; follow `internal/qualification/README.md` when a claim requires it.
+Required GitHub CI is authoritative for merge. The suite map, required check,
+change-to-suite mapping and measured CI costs are in `internal/ci/README.md`; the
+execution-boundary map is `docs/architecture/execution-boundaries.md`. Live cloud
+qualification is separate from ordinary development; follow
+`internal/qualification/README.md` when a claim requires it.
 Releases are the deliberate path in `internal/tooling/release/README.md`: a merge never
 creates or publishes one, and a published release is the exact artifact that passed
 qualification.
@@ -127,6 +130,24 @@ adding defensive machinery or repeating a live test that costs money, and treat 
 is correct and needs no change" as a valid conclusion. Investigate proportionately: an unexplained
 failure is worth recording and carrying as stated risk, not necessarily an open-ended hunt or a
 blocker for unrelated work.
+
+### Workspace hygiene
+
+Parallel worktrees multiply Dune build trees: every worktree gets its own `_build`, and repeated
+target/test worktrees can consume tens of gigabytes. Qualification runs also leave
+`.qualification/live-*` directories. Clean these up when a task finishes or when disk pressure
+appears; do not leave generated build trees and stale live-run directories for the next task.
+
+- Remove only worktrees and generated artifacts you created or verified are no longer active.
+  Never delete a worktree with uncommitted changes or a qualification run that is still recording
+  evidence.
+- `_build` is regenerable. A safe sweep when no build is running:
+  `find /home/logan/Code/sol-cloud -type d -name _build -prune -exec rm -rf {} +`
+- Remove stale qualification live directories only after their evidence has been captured or the
+  run is known abandoned:
+  `rm -rf /home/logan/Code/sol-cloud/sol/.qualification/live-*`
+- Remove finished task worktrees with `git worktree remove` rather than leaving them checked out.
+- Do not treat cleanup as permission to delete source, release records, or uncommitted work.
 
 ### Patterns that have cost us twice
 
@@ -156,6 +177,29 @@ lesson of an incident whose evidence is in the linked issue.
    provably unreachable, and say so in code where it is, not in your head (#1424: finding 11
    swallowed a real `make_namespace` failure behind `Error _ -> workspace`).
 
+## Naming conventions
+
+Naming is artifact-specific; do not force one case across every artifact.
+
+- **Sol identities** — service keys, unit IDs, OCaml modules/files, and Sol-authored
+  JSON/YAML fields use `snake_case`. A service is declared once in `sol.yml`; callers
+  and generated bindings reference that declaration.
+- **Provider resources** — Kubernetes and Cloud Run resource names use `kebab-case`.
+  They are derived from the declared Sol service name through
+  `Sol_cli_kubernetes_name`; never declare a second provider name. A normalized-name
+  collision must refuse before mutation.
+- **CLI** — commands and flags use `kebab-case` (`--jwks-uri`, `cloud-run`). Environment
+  variables use `SCREAMING_SNAKE_CASE`.
+- **OCaml files** — `snake_case` `.ml`/`.mli` names. Hyphens and kebab-case are not
+  valid OCaml module filenames.
+- **Markdown** — new documentation filenames use `kebab-case`; standard ecosystem names
+  such as `README.md`, `AGENTS.md`, and `SKILL.md` are exceptions. Existing legacy
+  documentation names are migrated deliberately, not copied into new files.
+
+New code and docs should follow these rules. The static naming check enforces the
+filenames that can be checked mechanically; service-key conventions remain a review
+rule until a full declaration migration is justified.
+
 ## Durable invariants
 
 - Sol owns only its declared contract boundary. Users may integrate arbitrary
@@ -169,14 +213,14 @@ lesson of an incident whose evidence is in the linked issue.
   must be identical.
 - Generated artifacts are outputs. Change their typed/source owner rather than patching
   generated YAML or other projections as the primary implementation.
-- Preserve OCaml/TypeScript behavioral contract parity without requiring implementation
-  parity.
+- Preserve behavioral contract parity across application languages without requiring
+  implementation parity.
 - Adding a language increases implementations of language-specific behavior, not
   implementations of platform policy. Contract reconciliation, transactional
   state transitions, telemetry routing and workload-identity policy are owned
   once by Sol, the database or the platform collector; language packages are
   adapters. Behavioral claims are demonstrated by the language-neutral
-  conformance fixtures ([ADR 0011](docs/architecture/adr/0011-platform-policy-and-language-adapters.md)).
+  conformance fixtures ([ADR 0013](docs/architecture/adr/0013-platform-policy-and-language-adapters.md)).
 - Security ambiguity, destructive live actions, and architectural decisions require
   explicit operator judgment. Ordinary implementation work should proceed autonomously.
 

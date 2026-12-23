@@ -27,6 +27,8 @@ QUALIFIER_ROLE="${QUALIFIER_ROLE:-}"
 TRANSPORT="${TRANSPORT:-1}"
 APP_NS="${APP_NS:-pluto-payments}"
 WORKER_NS="${WORKER_NS:-pluto-comms}"
+TS_APP_NS="${TS_APP_NS:-pluto-demo-ts}"
+TS_SERVICE="${TS_SERVICE:-order-svc}"
 APP_SERVICE="${APP_SERVICE:-charge-svc}"
 APP_PORT="${APP_PORT:-80}"
 SCENARIO="${SCENARIO:-charges}"
@@ -36,7 +38,18 @@ WORKER_UNIT="${WORKER_UNIT:-notify_worker}"
 # production-single-region profile refuses a mutable tag. The profile qualifies
 # OCaml workloads only, and the example target omits the two TypeScript units.
 APP_UNITS="${APP_UNITS:-checkout_svc charge_svc notify_worker orders_svc fulfilment_worker}"
-KAFKA_BEHAVIORAL_UNITS="charge_svc notify_worker"
+MIXED="${MIXED:-0}"
+MIXED_FN_UNIT="${MIXED_FN_UNIT:-probe_fn}"
+MIXED_UPDATE_REPLICAS="${MIXED_UPDATE_REPLICAS:-2}"
+MIXED_PARTIAL_FAILURE="${MIXED_PARTIAL_FAILURE:-1}"
+if [ "$MIXED" = 1 ]; then
+  case " $APP_UNITS " in
+    *" $MIXED_FN_UNIT "*) ;;
+    *) APP_UNITS="$APP_UNITS $MIXED_FN_UNIT" ;;
+  esac
+fi
+export MIXED MIXED_FN_UNIT MIXED_UPDATE_REPLICAS MIXED_PARTIAL_FAILURE
+KAFKA_BEHAVIORAL_UNITS="${KAFKA_BEHAVIORAL_UNITS:-charge_svc notify_worker}"
 # The namespaces this row is configured to exercise; the cold-start boundary derives the
 # per-unit namespaces from the candidate and requires this declared set to be covered.
 COLD_START_REQUIRED_NAMESPACES="${COLD_START_REQUIRED_NAMESPACES:-$APP_NS $WORKER_NS}"
@@ -44,7 +57,7 @@ LEDGER_PREFIX="${LEDGER_PREFIX:-sol}"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-2400}"
 APP_TAG="${APP_TAG:-row-$(date -u +%Y%m%d-%H%M%S)}"
 LOG_DIR="${LOG_DIR:-/tmp/sol-aws-row-$ATTEMPT}"
-export AWS_PROFILE AWS_REGION APP_TAG APP_NS WORKER_NS APP_SERVICE APP_PORT SCENARIO
+export AWS_PROFILE AWS_REGION APP_TAG APP_NS WORKER_NS TS_APP_NS TS_SERVICE APP_SERVICE APP_PORT SCENARIO
 
 ACCOUNT="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)"
 STATE_BUCKET="${STATE_BUCKET:-sol-qual5-$ACCOUNT-tfstate}"
@@ -67,7 +80,7 @@ RETENTION="${RETENTION:-none}"
 # records which claim the evidence supports.
 CLUSTER_ISSUER="${CLUSTER_ISSUER:-letsencrypt-staging}"
 case "$CLUSTER_ISSUER" in
-  *production) ATTEMPT_CLAIM=production ;;
+  *prod*) ATTEMPT_CLAIM=production ;;
   *) ATTEMPT_CLAIM=mechanism-only ;;
 esac
 export CLUSTER_ISSUER ATTEMPT_CLAIM
@@ -169,6 +182,9 @@ required
                     operator's ambient credentials (SEC-011 / ADR 0002). The read-only phases
                     (prepare, verify) and destroy do not need it.
 optional (defaults shown)
+  MIXED=0                        1 enables the mixed serverless+Kubernetes row; the target
+                                 must declare execution: mixed (GCP writes it from MIXED)
+  MIXED_FN_UNIT=probe_fn         the serverless unit added to the mixed row
   ROW=qualreg                    the stable logical row label
   TARGET=qualreg-<attempt>/aws/us-east-1   CONTINUE_ATTEMPT=0
   ECR_REGISTRY=<account>.dkr.ecr.us-east-1.amazonaws.com
@@ -242,6 +258,9 @@ USAGE
 # The shared database-CA family owner (#1510). It is a harness executable,
 # distinct from the installed candidate's own sol.
 SOL_QUALIFICATION_CA="${SOL_QUALIFICATION_CA:-$ROOT/_build/default/internal/tooling/sol_qualification/bin/qualification_database_ca.exe}"
+# The typed phase/attempt assessment. The shell executes the decision but does not
+# re-derive it from the ledger.
+SOL_QUALIFICATION_LIFECYCLE="${SOL_QUALIFICATION_LIFECYCLE:-$ROOT/_build/default/internal/tooling/sol_qualification/bin/qualification_lifecycle.exe}"
 
 # The database-contract pins are recorded by the shared `record_database_contract_pins`
 # in lib/shared.sh; the specimen it keeps carries the candidate's own declaration.
@@ -460,7 +479,7 @@ unit_dir() {
 
 image_digest() {
   local ref="$1" digest
-  digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$ref" 2>/dev/null || true)"
+  digest="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null | grep -F "${ref%:*}@" | head -1 || true)"
   case "$digest" in
     *"@sha256:"*) printf '%s' "$digest" ;;
     *)
@@ -501,9 +520,14 @@ capture_kube_evidence() {
 # excluded. Nothing here calls terraform or helm, and absence is never inferred
 # from Sol's exit code or Terraform state.
 aws_observe() {
+  local qualifier_arn=""
+  if [ -n "$QUALIFIER_ROLE" ] && [ -n "$ACCOUNT" ]; then
+    qualifier_arn="arn:aws:iam::${ACCOUNT}:role/${QUALIFIER_ROLE}"
+  fi
   python3 "$ABSENCE" "$@" \
     --prior "$LOG_DIR/aws-pre-teardown-identities.json" \
     --cluster "$CLUSTER" --region "$AWS_REGION" --account "$ACCOUNT" \
+    --qualifier-arn "$qualifier_arn" \
     --registry-prefix "$WORKSPACE_NAME" --base-domain "$BASE_DOMAIN" \
     --retention "$RETENTION" --attempt "$ATTEMPT" --target "$TARGET" \
     --state-key "$STATE_KEY" --candidate "$SOL_CANDIDATE"
@@ -643,6 +667,9 @@ phase_transport() {
   # namespace is platform-provided (it may be the database's own namespace), so it
   # is read from the deploy's `sol-database-identity:` line rather than derived.
   local -a observe_namespaces=("$APP_NS" "$WORKER_NS")
+  if selects_typescript; then
+    observe_namespaces+=("$TS_APP_NS")
+  fi
   local database_ns
   database_ns="$(app_database_field namespace)"
   if [ -n "$database_ns" ]; then
@@ -691,15 +718,31 @@ phase_transport() {
 # `aws configure export-credentials` resolves credentials through the profile's own path, so it
 # fails exactly when the plan/apply/destroy would, *before* anything is created or destroyed.
 require_credentials() {
-  local detail
-  if detail="$(aws configure export-credentials --profile "$AWS_PROFILE" --format env 2>&1 >/dev/null)"; then
-    return 0
+  local min_minutes="${1:-0}" output detail expiration expires now remaining
+  if ! output="$(aws configure export-credentials --profile "$AWS_PROFILE" --format env 2>&1)"; then
+    detail="$output"
+    say "the AWS credentials for profile '$AWS_PROFILE' cannot be refreshed:"
+    printf '%s\n' "$detail" | sed 's/^/  /' >&2
+    say "terraform uses the same credential path, so no plan, apply or destroy can run; nothing was attempted."
+    say "Re-authenticate (for an SSO profile: aws sso login --profile $AWS_PROFILE), then re-run."
+    return 1
   fi
-  say "the AWS credentials for profile '$AWS_PROFILE' cannot be refreshed:"
-  printf '%s\n' "$detail" | sed 's/^/  /' >&2
-  say "terraform uses the same credential path, so no plan, apply or destroy can run; nothing was attempted."
-  say "Re-authenticate (for an SSO profile: aws sso login --profile $AWS_PROFILE), then re-run."
-  return 1
+  expiration="$(printf '%s\n' "$output" | sed -n 's/^export AWS_CREDENTIAL_EXPIRATION=//p' | tail -1)"
+  # Non-SSO credential sources may not expose an expiry. Do not invent one; the
+  # refresh check above still established that the credential resolves.
+  [ -n "$expiration" ] || return 0
+  expires="$(date -d "$expiration" +%s 2>/dev/null || true)"
+  if [ -z "$expires" ]; then
+    say "REFUSING: the AWS credential expiry '$expiration' cannot be read, so the run window cannot be checked"
+    return 1
+  fi
+  now="$(date +%s)"
+  remaining=$(( (expires - now) / 60 ))
+  if [ "$remaining" -lt "$min_minutes" ]; then
+    say "REFUSING: the AWS credentials for profile '$AWS_PROFILE' expire at $expiration, only ${remaining}m remain; this phase needs at least ${min_minutes}m"
+    say "Re-authenticate (for an SSO profile: aws sso login --profile $AWS_PROFILE), then re-run."
+    return 1
+  fi
 }
 
 phase_cloud() { phase_cloud_run; }
@@ -744,7 +787,7 @@ app_build_images() {
       return 1
     fi
     ref="$(sol_image_ref "$unit")"
-    run "app-build-$unit" docker build -f "$context/$dir/Dockerfile" -t "$ref" "$context" || return 1
+    run "app-build-$unit" docker build --platform linux/amd64 --provenance=false --sbom=false -f "$context/$dir/Dockerfile" -t "$ref" "$context" || return 1
     printf '%s=%s\n' "$unit" "$ref" >>"$LOG_DIR/app-built-tags.txt"
     say "  $unit built as $ref"
   done
@@ -924,11 +967,18 @@ app_database_field() {
 # presence of a master copy in some other Secret. Refusal does not assert that no
 # unreferenced Secret anywhere still holds POSTGRES_URL; that is a different claim.
 
-# A diagnostic continuation of a spent attempt. The evidence store records one CA
-# verdict per instance per attempt, so a spent attempt cannot be re-observed; the
-# new attempt carries only the provisioning inputs and is marked non-promotable.
-phase_resume() {
-  local from="${RESUME_FROM:-}" field value
+# The source attempt is the provenance of everything the diagnostic resume carries.
+# A resumed attempt must describe the same specimen, candidate and row; otherwise
+# app-image-refs.txt and database-contract-pins.json would describe a different
+# qualification. Missing or malformed source metadata refuses rather than matching
+# by absence.
+resume_source_field() {
+  local key="$1" file="$2"
+  sed -n "s/^$key=//p" "$file" | head -1
+}
+
+resume_validate_source() {
+  local from="${RESUME_FROM:-}" field value expected
   if [ -z "$from" ]; then
     say "resume requires RESUME_FROM=<the spent attempt directory>"
     return 2
@@ -938,7 +988,7 @@ phase_resume() {
     return 2
   fi
   for field in target cluster state_key; do
-    value="$(sed -n "s/^$field=//p" "$from/attempt.txt" | head -1)"
+    value="$(resume_source_field "$field" "$from/attempt.txt")"
     case "$field" in
       target)
         [ "$value" = "${TARGET:-}" ] || {
@@ -960,6 +1010,49 @@ phase_resume() {
         ;;
     esac
   done
+  expected="${SOL_CANDIDATE_REVISION:-}"
+  if [ -z "$expected" ]; then
+    say "resume: this run records no candidate revision; refusing to carry inputs without provenance"
+    return 2
+  fi
+  value="$(resume_source_field candidate_revision "$from/attempt.txt")"
+  case "$value" in
+    "" | *[!0-9a-f]*)
+      say "resume: $from records no valid candidate revision; refusing to carry inputs without provenance"
+      return 2
+      ;;
+  esac
+  if [ "${#value}" -ne 40 ]; then
+    say "resume: $from records malformed candidate revision '$value'; refusing to carry inputs without provenance"
+    return 2
+  fi
+  [ "$value" = "$expected" ] || {
+    say "resume: $from was recorded for candidate revision $value, not $expected"
+    return 2
+  }
+  expected="${ROW:-}"
+  if [ -z "$expected" ]; then
+    say "resume: this run records no qualification row; refusing to carry inputs without provenance"
+    return 2
+  fi
+  value="$(resume_source_field row "$from/attempt.txt")"
+  if [ -z "$value" ]; then
+    say "resume: $from records no qualification row; refusing to carry inputs without provenance"
+    return 2
+  fi
+  [ "$value" = "$expected" ] || {
+    say "resume: $from row is '$value', not '$expected'"
+    return 2
+  }
+  return 0
+}
+
+# A diagnostic continuation of a spent attempt. The evidence store records one CA
+# verdict per instance per attempt, so a spent attempt cannot be re-observed; the
+# new attempt carries only the provisioning inputs and is marked non-promotable.
+phase_resume() {
+  local from="${RESUME_FROM:-}"
+  resume_validate_source || return 2
   # Carry only the provisioning inputs a later phase needs. The dispatch already
   # required a fresh evidence directory; CA evidence, kubeconfigs and
   # transaction transcripts stay in the spent attempt.
@@ -1030,6 +1123,7 @@ case "${1:-}" in
       say "resume: $LOG_DIR is not empty; a resumed attempt starts a fresh evidence directory"
       exit 2
     fi
+    resume_validate_source || exit $?
     export ATTEMPT_RESUMED_FROM="$RESUME_FROM"
     attempt_begin 0
     mkdir -p "$LOG_DIR/state"
@@ -1047,33 +1141,20 @@ case "${1:-}" in
   destroy) phase_destroy ;;
   resume) phase_resume ;;
   verify | inventory)
-    phases_ok=yes
-    for ledger_phase in prepare cloud app destroy; do
-      grep -q "^phase=$ledger_phase exit=0 " "$LOG_DIR/phase-verdicts.txt" 2>/dev/null ||
-        phases_ok=no
-    done
+    if [ ! -x "$SOL_QUALIFICATION_LIFECYCLE" ]; then
+      refuse "REFUSING: the typed lifecycle assessor is not built at $SOL_QUALIFICATION_LIFECYCLE"
+      exit 1
+    fi
+    if ! assessment="$(timeout "$PHASE_TIMEOUT" "$SOL_QUALIFICATION_LIFECYCLE" --attempt-dir "$LOG_DIR")"; then
+      refuse "REFUSING: the typed lifecycle assessor could not read $LOG_DIR"
+      exit 1
+    fi
     {
-      if attempt_promotion_eligible && [ "$phases_ok" = yes ]; then
-        printf 'promotion_eligible=yes\n'
-      else
-        printf 'promotion_eligible=no\n'
-        if attempt_promotion_eligible; then
-          say "the attempt is continuous but its required phases are incomplete; not promotion-eligible"
-        else
-          printf 'resumed_from=%s\n' "$(attempt_field resumed_from || true)"
-          say "resumed attempt: this evidence is diagnostic, not promotion-eligible"
-        fi
-      fi
-      printf 'required_phases_ok=%s\n' "$phases_ok"
-      # Continuity is whether this attempt resumed another, not whether it is
-      # promotion-eligible. A staging (mechanism-only) attempt is continuous and
-      # ineligible; reading the promotion flag here conflated the two.
-      if [ -n "$(attempt_field resumed_from || true)" ]; then
-        printf 'attempt_continuity=resumed\n'
-      else
-        printf 'attempt_continuity=continuous\n'
-      fi
-      printf 'attempt=%s\n' "$ATTEMPT"
+      printf 'promotion_eligible=%s\n' "$(printf '%s' "$assessment" | jq -r 'if .eligible then "yes" else "no" end')"
+      printf 'required_phases_ok=%s\n' "$(printf '%s' "$assessment" | jq -r 'if .required_phases_ok then "yes" else "no" end')"
+      printf 'attempt_continuity=%s\n' "$(printf '%s' "$assessment" | jq -r '.continuity')"
+      printf 'attempt=%s\n' "$(printf '%s' "$assessment" | jq -r '.attempt')"
+      printf '%s' "$assessment" | jq -r '.reasons[]? | "reason=\(.)"'
     } >"$LOG_DIR/promotion-eligibility.txt"
     aws_inventory
     ;;

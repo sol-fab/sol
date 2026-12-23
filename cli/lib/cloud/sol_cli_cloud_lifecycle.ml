@@ -62,6 +62,10 @@ type platform_inputs =
   ; region : string
   ; cluster_issuer : string option
   ; observability_backend : string option
+  ; observability_logs_url : string option
+  ; observability_logs_username : string option
+  ; observability_metrics_url : string option
+  ; observability_metrics_username : string option
   ; platform_profile : string
   ; alert_receiver_type : string option
   ; alert_receiver_url : string option
@@ -193,6 +197,10 @@ let platform_inputs (target : cloud_target) (cluster : Sol_cli_cluster.t) =
       ; region = target.target.region
       ; cluster_issuer = target.target.cluster_issuer
       ; observability_backend = target.target.observability_backend
+      ; observability_logs_url = target.target.observability_logs_url
+      ; observability_logs_username = target.target.observability_logs_username
+      ; observability_metrics_url = target.target.observability_metrics_url
+      ; observability_metrics_username = target.target.observability_metrics_username
       ; platform_profile = Sol_cli_profile.platform_shape_to_string target.platform_shape
       ; alert_receiver_type = target.target.alert_receiver_type
       ; alert_receiver_url = target.target.alert_receiver_url
@@ -251,6 +259,8 @@ let platform_terraform_vars ?(context = Install) inputs =
     vars
     |> add_opt "cluster_issuer" inputs.cluster_issuer
     |> add_opt "observability_backend" inputs.observability_backend
+    |> add_opt "external_loki_url" inputs.observability_logs_url
+    |> add_opt "external_prometheus_remote_write_url" inputs.observability_metrics_url
     |> add_opt "platform_profile" (Some inputs.platform_profile)
     |> add_opt "alert_receiver_type" inputs.alert_receiver_type
     |> add_opt "alert_receiver_url" inputs.alert_receiver_url
@@ -312,14 +322,26 @@ type authorization =
   | Required
   | Forbidden
 
+(* The steady-state platform provisioner is read-only (#1870): it must be able to
+   read the platform objects it diagnoses, and it must not retain the mutation
+   authority the bootstrap window used. Checking both directions here prevents the
+   post-install probe from silently drifting back to a create expectation. *)
 let provisioner_authorization_checks =
-  [ ( Required
+  [ Required, [ "get"; "namespaces" ]
+  ; Required, [ "get"; "clusterroles" ]
+  ; Required, [ "get"; "storageclasses" ]
+  ; Required, [ "get"; "customresourcedefinitions.apiextensions.k8s.io" ]
+  ; Required, [ "get"; "clusterissuers.cert-manager.io" ]
+  ; Required, [ "get"; "deployments.apps"; "-n"; Sol_cli_manifest.monitoring_namespace ]
+  ; Required, [ "get"; "services"; "-n"; "ingress-nginx" ]
+  ; Forbidden, [ "create"; "namespaces" ]
+  ; Forbidden, [ "create"; "clusterroles" ]
+  ; Forbidden, [ "create"; "storageclasses.storage.k8s.io" ]
+  ; Forbidden, [ "create"; "customresourcedefinitions.apiextensions.k8s.io" ]
+  ; Forbidden, [ "create"; "clusterissuers.cert-manager.io" ]
+  ; ( Forbidden
     , [ "create"; "deployments.apps"; "-n"; Sol_cli_manifest.monitoring_namespace ] )
-  ; Required, [ "create"; "services"; "-n"; "ingress-nginx" ]
-  ; Required, [ "create"; "customresourcedefinitions.apiextensions.k8s.io" ]
-  ; Required, [ "create"; "storageclasses.storage.k8s.io" ]
-  ; Required, [ "create"; "clusterissuers.cert-manager.io" ]
-  ; Required, [ "create"; "namespaces" ]
+  ; Forbidden, [ "create"; "services"; "-n"; "ingress-nginx" ]
   ; Forbidden, [ "create"; "deployments.apps"; "-n"; "default" ]
   ; Forbidden, [ "create"; "services"; "-n"; "default" ]
   ; Forbidden, [ "create"; "jobs.batch"; "-n"; "default" ]

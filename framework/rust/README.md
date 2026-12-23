@@ -1,6 +1,6 @@
 # Rust framework
 
-Rust is a first-class Sol application language (ADR 0010). The first-party
+Rust is a first-class Sol application language (ADR 0012). The first-party
 crates live here and form a Cargo workspace rooted at the repository's
 `Cargo.toml`.
 
@@ -18,7 +18,7 @@ The authoritative scope and the current gaps are
 The cross-language contract is
 [`internal/specs/framework-conventions.md`](../../internal/specs/framework-conventions.md).
 Capability status follows
-[ADR 0011](../../docs/architecture/adr/0011-platform-policy-and-language-adapters.md):
+[ADR 0013](../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md):
 Rust runtime capabilities are Experimental until the language-neutral
 conformance suite reports on them.
 

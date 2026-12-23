@@ -560,11 +560,12 @@ let contract_reconciliation ctx (plan : Sol_cli_deployment_plan.t) =
     Sol_cli_contract.reconciliation_targets
       ~kafka:plan.Sol_cli_deployment_plan.kafka
       plan.Sol_cli_deployment_plan.services
-    |> Sol_cli_result.map_list (fun (namespace, secret_name) ->
+    |> Sol_cli_result.map_list (fun (namespace, secret_name, consumer) ->
       Sol_cli_contract.reconcile_in_destination
         ~ctx:ctx.execution.cluster
         ~kafka:plan.Sol_cli_deployment_plan.kafka
         ~secret_name
+        ~consumer
         ~namespace
         ~image
         ~projection)
@@ -651,7 +652,12 @@ let run_lifecycle
          confirm_consumer_groups ~ctx:cluster ~workspace ~confirm_group_change plan
        in
        let previous = read_previous_release_in ~cluster ~workspace in
-       let* retained = Sol_cli_release_store.retained_for_plan ~ctx:cluster ~workspace in
+       let* retained =
+         Sol_cli_release_store.retained_for_plan
+           ~ctx:cluster
+           ~workspace
+           ~whole:(Sol_cli_deployment_plan.is_whole_workspace plan)
+       in
        (* Unreadable evidence means no recorded UID, so nothing is treated as owned here;
           the warning below may then name a workload Sol actually applied. It reports the
           mismatch rather than guessing. *)

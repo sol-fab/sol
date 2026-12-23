@@ -52,6 +52,7 @@ val run
 module For_testing : sig
   val respond_or_500 : ?report_error:error_reporter -> (unit -> Response.t) -> Response.t
   val reset_jwks_cache : unit -> unit
+  val cached_jwks_urls : unit -> string list
   val seed_stale_jwks_cache : url:string -> age_s:float -> jwks:string -> unit
 
   val dispatch
@@ -75,4 +76,5 @@ module For_testing : sig
   val parse_called_by : string -> (string * string) list
   val workload_identity_requested : Route.t list -> Auth.level -> bool
   val jwks_uri_of_discovery : issuer:string -> string -> (string, string) result
+  val numeric_https_uri : string -> string
 end

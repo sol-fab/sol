@@ -111,6 +111,10 @@ app_k8s_name() { printf '%s' "$1" | tr '_' '-'; }
 # The candidate-bound address of each app unit (the path under app/), taken from the build
 # context candidate-binding.sh materialized. Never the working tree and never a hardcoded
 # service-to-path map: the candidate's own layout is the authority.
+selects_typescript() {
+  app_unit_addresses | grep -qE '^(app/)?demo_ts/'
+}
+
 app_unit_addresses() {
   local unit dir
   if [ ! -d "$APP_BUILD_CONTEXT" ]; then
@@ -270,3 +274,112 @@ run() {
   say "ok: $name"
 }
 
+
+# Let's Encrypt has no remaining-quota API. Refuse before provisioning when
+# public CT history already shows the duplicate-certificate limit reached, or
+# when that history cannot be read. This is a best-effort guard, not a
+# reservation: CT can lag, so a successful check does not guarantee issuance.
+require_letsencrypt_headroom() {
+  if [ "${CLUSTER_ISSUER:-}" != "letsencrypt-prod" ]; then
+    return 0
+  fi
+  case "${SOL_LE_PREFLIGHT:-enforce}" in
+    off)
+      say "letsencrypt-preflight: skipped by SOL_LE_PREFLIGHT=off"
+      return 0
+      ;;
+    allow-unknown)
+      set -- --allow-unknown
+      ;;
+    *)
+      set --
+      ;;
+  esac
+  local ledger="${SOL_LE_LEDGER:-${XDG_DATA_HOME:-$HOME/.local/share}/sol/qualification/letsencrypt-issuance.json}"
+  if ! python3 "$ROOT/internal/qualification/letsencrypt_preflight.py" \
+    --base-domain "$BASE_DOMAIN" --issuer "$CLUSTER_ISSUER" \
+    --ledger "$ledger" --reserve \
+    --out "$LOG_DIR/letsencrypt-preflight.txt" "$@" \
+    >>"$LOG_DIR/letsencrypt-preflight.log" 2>&1; then
+    say "REFUSING: Let's Encrypt duplicate-certificate headroom is not established;"
+    say "  see $LOG_DIR/letsencrypt-preflight.txt. Wait for the reported window or use"
+    say "  a new base domain; only an operator may set SOL_LE_PREFLIGHT=allow-unknown/off."
+    return 1
+  fi
+}
+
+# Record the CA's own retry window when a platform apply failed on the
+# duplicate-certificate limit. CT can lag; this local block is authoritative
+# for our next attempt until the CA says the window has passed.
+record_letsencrypt_rate_limit() {
+  [ "${CLUSTER_ISSUER:-}" = "letsencrypt-prod" ] || return 0
+  local retry
+  retry="$(grep -rhoE 'retry after [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC' "$LOG_DIR"/*.log 2>/dev/null     | sed -E 's/^retry after //; s/ UTC$//' | tail -1)"
+  [ -n "$retry" ] || return 0
+  local ledger="${SOL_LE_LEDGER:-${XDG_DATA_HOME:-$HOME/.local/share}/sol/qualification/letsencrypt-issuance.json}"
+  python3 "$ROOT/internal/qualification/letsencrypt_preflight.py" \
+    --record-block --ledger "$ledger" --base-domain "$BASE_DOMAIN" --issuer "$CLUSTER_ISSUER" \
+    --retry-after "$retry" \
+    | sed 's/^/letsencrypt-preflight: /'
+  say "recorded the CA rate-limit window; the next attempt will refuse before provisioning"
+}
+
+# Every platform install publishes Grafana with OIDC, regardless of the
+# certificate issuer; staging is not a reason to omit SSO. Terraform's OIDC
+# variables default to empty, so a missing client is discovered only when the
+# platform apply reaches Grafana. Refuse before any provider mutation.
+require_grafana_oidc_inputs() {
+  local missing="" provider="${TF_VAR_grafana_oidc_provider:-google}" var value
+  for var in TF_VAR_grafana_oidc_client_id TF_VAR_grafana_oidc_client_secret; do
+    eval "value=\${$var:-}"
+    [ -n "$value" ] || missing="$missing $var"
+  done
+  if [ "$provider" = "custom" ]; then
+    for var in TF_VAR_grafana_oidc_auth_url TF_VAR_grafana_oidc_token_url TF_VAR_grafana_oidc_api_url; do
+      eval "value=\${$var:-}"
+      [ -n "$value" ] || missing="$missing $var"
+    done
+  fi
+  if [ -n "$missing" ]; then
+    say "REFUSING: Grafana SSO inputs are missing:$missing"
+    say "  register a web client for redirect https://grafana.$BASE_DOMAIN/login/generic_oauth"
+    say "  and export the TF_VAR_grafana_oidc_* values before provisioning; secrets are not recorded."
+    return 1
+  fi
+  say "preflight: Grafana OIDC inputs present"
+}
+
+# A genuine desired-state update for the mixed row: change one Kubernetes
+# workload's declared replica floor in the target file. This is target intent,
+# not a provider mutation and not a candidate-tree edit.
+mixed_set_replicas() {
+  local target_file="$1" service="$2" replicas="$3"
+  python3 - "$target_file" "$service" "$replicas" <<'PY'
+import sys, yaml
+path, service, replicas = sys.argv[1], sys.argv[2], int(sys.argv[3])
+with open(path) as handle:
+    original = handle.readlines()
+header = []
+for line in original:
+    if line.startswith("#"):
+        header.append(line)
+    else:
+        break
+with open(path) as handle:
+    document = yaml.safe_load(handle) or {}
+for environment in document.values():
+    if not isinstance(environment, dict):
+        continue
+    for target in (environment.get("targets") or {}).values():
+        services = target.setdefault("services", {})
+        entry = services.setdefault(service, {})
+        scale = entry.setdefault("scale", {})
+        if not isinstance(scale, dict):
+            scale = {}
+            entry["scale"] = scale
+        scale["min"] = replicas
+with open(path, "w") as handle:
+    handle.writelines(header)
+    yaml.safe_dump(document, handle, sort_keys=False)
+PY
+}

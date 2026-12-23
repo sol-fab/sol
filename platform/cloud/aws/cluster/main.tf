@@ -78,6 +78,22 @@ module "eks" {
         enableNetworkPolicy = "true"
       })
     }
+    # The workload authorization path uses EKS Pod Identity associations
+    # (platform/cloud/aws/authorization). Without the agent, the association exists in IAM
+    # but the pod never receives role credentials.
+    eks-pod-identity-agent = {
+      most_recent = true
+    }
+    # Provider-backed application secrets are mounted by the Secrets Store CSI driver and
+    # the AWS provider. The add-on authenticates as the *pod's* EKS Pod Identity
+    # association, never as the node, so a workload reads only the secrets its role grants.
+    # Pin the add-on version: a live qualification must run a reproducible provider build,
+    # and `most_recent` lets the EKS service silently move it. v3.1.4-eksbuild.3 is the
+    # EKS catalog version compatible with Kubernetes 1.36
+    # (aws-secrets-store-csi-driver-provider; chart 3.1.4).
+    aws-secrets-store-csi-driver-provider = {
+      addon_version = "v3.1.4-eksbuild.3"
+    }
   }
 
   eks_managed_node_groups = {
@@ -338,6 +354,22 @@ data "aws_iam_policy_document" "cert_manager" {
   statement {
     actions   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets"]
     resources = [local.route53_zone_arn]
+
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      # Route 53 compares normalized record names: lowercase, no trailing dot.
+      values = [
+        "_acme-challenge.${lower(trimsuffix(var.base_domain, "."))}",
+        "_acme-challenge.*.${lower(trimsuffix(var.base_domain, "."))}",
+      ]
+    }
+
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["TXT"]
+    }
   }
   statement {
     actions   = ["route53:ListHostedZonesByName"]

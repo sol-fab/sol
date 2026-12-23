@@ -105,6 +105,16 @@ let run ?config ?destination ~action ~target ~var_file ~vars () =
     | None -> target_vars ~strict:(action = Apply) target
   in
   let target_cfg = resolved_config.Sol_cli_config.target in
+  let* () =
+    match Sol_cli_config.execution_of_target target_cfg with
+    | Sol_cli_config.Serverless ->
+      refuse
+        "sol grants is a Kubernetes-target command. Serverless runtime identities are \
+         reconciled by the deploy/destroy lifecycle; applying the target-wide grant root \
+         here would replace the serverless unit set and could remove unrelated \
+         identities."
+    | Sol_cli_config.Kubernetes | Sol_cli_config.Mixed -> Ok ()
+  in
   let provider = target_cfg.Sol_cli_config.provider in
   let* identity =
     Sol_cli_authorization_identity.of_target target_cfg |> Sol_cli_exit.of_msg
@@ -113,7 +123,10 @@ let run ?config ?destination ~action ~target ~var_file ~vars () =
   let* model = Sol_cli_workspace_model.load_cwd () |> Sol_cli_exit.of_msg in
   let workspace = Sol_cli_workspace.current_name () in
   let* namespace_of = namespace_of_workspace ~workspace model |> Sol_cli_exit.of_msg in
-  let* desired = Sol_cli_authorization_reconcile.desired model |> Sol_cli_exit.of_msg in
+  let* desired =
+    Sol_cli_authorization_reconcile.desired ~binding_config:resolved_config model
+    |> Sol_cli_exit.of_msg
+  in
   let var_file =
     resolve_var_file ~flag:var_file ~target:target_cfg.Sol_cli_config.terraform_var_file
   in
@@ -204,14 +217,15 @@ let run ?config ?destination ~action ~target ~var_file ~vars () =
     Ok ()
   | Apply ->
     let* _ =
-      Sol_cli_terraform.apply
-        ~env
-        ~scope:Sol_cli_terraform.whole_root
-        ~chdir:auth_dir
-        ~var_files:(Option.to_list var_file)
-        ~vars:all_vars
-        ()
-      |> Sol_cli_exit.of_error Sol_cli_process.error_to_string
+      Sol_cli_authorization_stage.reconcile_target_authorization
+        ~assets
+        ~run_log
+        ~target:target_cfg
+        { Sol_cli_authorization_stage.grants = terraform_grants
+        ; serverless_units = []
+        ; scheduler_units = []
+        }
+      |> Sol_cli_exit.of_msg
     in
     Sol_cli_report.app "\nDone. Workload authorization is reconciled.";
     Ok ()

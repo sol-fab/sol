@@ -154,6 +154,40 @@ let decode_workload ~release_id ~workspace (w : Sol_cli_release.workload) =
       Sol_cli_toml.ingress_path_of_string
       w.ingress_path
   in
+  let* http_path =
+    decode_optional
+      ~release_id
+      ~workload_name:w.name
+      ~fact_of:(fun raw msg -> Printf.sprintf "has an invalid http_path %S: %s" raw msg)
+      Sol_cli_toml.http_path_of_string
+      w.http_path
+  in
+  let* http_exposure =
+    decode_optional
+      ~release_id
+      ~workload_name:w.name
+      ~fact_of:(fun raw msg ->
+        Printf.sprintf "has an invalid http_exposure %S: %s" raw msg)
+      Sol_cli_toml.http_exposure_of_string
+      w.http_exposure
+  in
+  let* http =
+    match http_path, http_exposure with
+    | None, None -> Ok None
+    | Some path, Some exposure -> Ok (Some { Sol_cli_toml.path; exposure })
+    | Some _, None ->
+      Error
+        (reconstruct_error
+           ~release_id
+           ~workload:w.name
+           ~fact:"recorded an http_path without an http_exposure")
+    | None, Some _ ->
+      Error
+        (reconstruct_error
+           ~release_id
+           ~workload:w.name
+           ~fact:"recorded an http_exposure without an http_path")
+  in
   let* calls = decode_calls ~release_id ~workload_name:w.name w.calls in
   let* availability =
     Sol_cli_availability.of_string w.availability
@@ -181,8 +215,10 @@ let decode_workload ~release_id ~workspace (w : Sol_cli_release.workload) =
     ; build_secret_keys = []
     ; volumes
     ; schedule = w.schedule
+    ; schedule_timezone = w.schedule_timezone
     ; scheduled_concurrency
     ; backoff_limit = w.backoff_limit
+    ; http
     ; replicas = w.replicas
     ; language = None
     ; availability
@@ -296,7 +332,7 @@ let validate_resource_requirements
          (String.concat ", " missing))
 ;;
 
-let service_specs_of_release ?database ?kafka (release : Sol_cli_release.t) =
+let service_specs_of_release ?database ?kafka ?config (release : Sol_cli_release.t) =
   (* A rollback restores the release's **recorded** requirements against the **current** target's
      authorities and bindings. The release answers "what did this version require?"; the target
      answers "where does that credential come from today?". Neither is asked the other's question,
@@ -359,6 +395,39 @@ let service_specs_of_release ?database ?kafka (release : Sol_cli_release.t) =
         in
         Ok { spec with Sol_cli_deployment_plan.config; secret_sources })
   in
+  (* The release records requirements, not the current provider spelling. A Sol-managed
+     application key on a provider-backed target is restored through the current target's
+     provider authority; otherwise rollback would look for a Kubernetes Secret the deploy
+     no longer writes. Resource-owned keys are excluded: their delivery is restored by the
+     database/Kafka path above, not by application authority. *)
+  let restore_provider (spec : Sol_cli_deployment_plan.service_spec) =
+    match config with
+    | None -> spec
+    | Some config ->
+      if not (Sol_cli_secret_authority.provider_backed config)
+      then spec
+      else (
+        let unit_address = spec.domain ^ "/" ^ spec.source_name in
+        let transport = Sol_cli_manifest.kafka_transport_of_config spec.config in
+        let db_uses =
+          Option.is_some (Sol_cli_resource_binding.postgres_use_target spec.database)
+        in
+        let resource_keys =
+          Sol_cli_manifest.kafka_required_secret_keys transport
+          @ if db_uses then [ Sol_cli_manifest.postgres_url_key ] else []
+        in
+        let provider_sources =
+          spec.secrets
+          |> List.filter_map (fun (key, _) ->
+            if List.mem_assoc key spec.secret_sources || List.mem key resource_keys
+            then None
+            else (
+              match Sol_cli_secret_authority.application ~config ~unit_address ~key with
+              | Ok secret -> Some (key, Sol_cli_manifest.Provider { secret })
+              | Error _ -> None))
+        in
+        { spec with secret_sources = spec.secret_sources @ provider_sources })
+  in
   let rec go acc = function
     | [] -> Ok (List.rev acc)
     | (w : Sol_cli_release.recorded_workload) :: rest ->
@@ -371,6 +440,7 @@ let service_specs_of_release ?database ?kafka (release : Sol_cli_release.t) =
       (* The requirement is the *record's*; the resolution is the current target's. *)
       let database = database_targets w.spec.uses in
       let* spec = restore_kafka w { spec with database } in
+      let spec = restore_provider spec in
       go (spec :: acc) rest
   in
   let* specs = go [] release.workloads in
@@ -558,8 +628,11 @@ let live_resource_and_jsonpath kind =
 
 let live_kind_of_service (s : Sol_cli_deployment_plan.service_spec) =
   match s.primitive with
-  | Sol_cli_deployment_plan.Fn -> Live_cronjob
-  | Sol_cli_deployment_plan.Svc | Sol_cli_deployment_plan.Worker ->
+  | Sol_cli_deployment_plan.Fn when not (Sol_cli_deployment_plan.is_http_function s) ->
+    Live_cronjob
+  | Sol_cli_deployment_plan.Fn
+  | Sol_cli_deployment_plan.Svc
+  | Sol_cli_deployment_plan.Worker ->
     (match s.progressive_delivery with
      | Some _ -> Live_rollout
      | None -> Live_deployment)
@@ -638,11 +711,7 @@ let namespaces_of_plan (plan : Sol_cli_deployment_plan.t) =
     declares* is surplus precisely because it is absent from the plan, so its namespace may
     be absent from the plan too. Observing only the plan's namespaces would stop finding it.
     *)
-let namespaces_of_evidence (evidence : Sol_cli_release_id.owned_object list) =
-  evidence
-  |> List.map (fun (owned : Sol_cli_release_id.owned_object) -> owned.namespace)
-  |> List.sort_uniq String.compare
-;;
+let namespaces_of_evidence = Sol_cli_workload_scope.namespaces_of_evidence
 
 (** Observe the workspace's live workloads **in the namespaces this deploy resolved**.
 

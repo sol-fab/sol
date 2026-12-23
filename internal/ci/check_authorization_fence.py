@@ -27,7 +27,7 @@ GCP_ROOT = "platform/cloud/gcp/authorization/main.tf"
 AWS_RECONCILER = "data.aws_iam_policy_document.reconciler"
 GCP_ROLE = "google_project_iam_custom_role.authorization"
 GCP_BINDING = "google_project_iam_member.reconciler_authorization"
-BOUNDARY_REFERENCE = "aws_iam_policy.workload_boundary.arn"
+BOUNDARY_REFERENCE = "policy/sol-${var.environment}-*-boundary"
 
 FORBIDDEN_GCP_PREFIXES = ("iam.serviceAccounts.", "resourcemanager.projects.", "iam.roles.create")
 
@@ -78,7 +78,7 @@ def check_aws(root, problems):
                     conditions = tfconfig.blocks(statement, "condition")
                     boundary = any(
                         text(condition.get("variable", "")) == "iam:PermissionsBoundary"
-                        and text(condition.get("test", "")) == "StringEquals"
+                        and text(condition.get("test", "")) == "StringLike"
                         and any(
                             BOUNDARY_REFERENCE in value
                             for value in string_list(condition, "values")
@@ -115,6 +115,34 @@ def check_aws(root, problems):
             "the reconciler's policy does not deny identity creation outside the environment "
             "(no iam:CreateUser / iam:CreatePolicy deny)"
         )
+
+
+def check_workload_trust(root, problems):
+    """The workload trust must name the real EKS Pod Identity association ARN.
+
+    The ARN has the standard EKS service and region segments:
+    arn:aws:eks:<region>:<account>:podidentityassociation/<cluster>/<id>. An ARN with an
+    empty service/region segment is a plausible-looking typo that denies every workload
+    assume at runtime and is not caught by an IAM policy simulation (which checks the
+    role policy, not the trust policy).
+    """
+    document = find(root, AWS_ROOT, "data.aws_iam_policy_document.workload_trust", problems)
+    if document is None:
+        return
+    source_arns = []
+    for statement in tfconfig.blocks(document.body, "statement"):
+        for condition in tfconfig.blocks(statement, "condition"):
+            if text(condition.get("variable", "")) == "aws:SourceArn":
+                source_arns.extend(string_list(condition, "values"))
+    if not source_arns:
+        problems.append("the workload trust has no aws:SourceArn condition")
+        return
+    for arn in source_arns:
+        if not arn.startswith("arn:aws:eks:") or ":podidentityassociation/" not in arn:
+            problems.append(
+                "the workload trust aws:SourceArn is not the standard EKS Pod Identity "
+                f"association ARN (got {arn!r})"
+            )
 
 
 def check_gcp(root, problems):
@@ -155,6 +183,7 @@ def main():
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
     problems = []
     check_aws(root, problems)
+    check_workload_trust(root, problems)
     check_gcp(root, problems)
     if problems:
         for problem in problems:

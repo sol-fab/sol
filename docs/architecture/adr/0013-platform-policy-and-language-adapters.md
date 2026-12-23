@@ -1,11 +1,11 @@
-# ADR 0011: platform policy, language adapters, and capability status
+# ADR 0013: platform policy, language adapters, and capability status
 
 - **Status:** Accepted
 - **Date:** 2026-12-22
 - **Source:** operator decision following the language-boundary architecture
   review
 - **Related:** [ADR 0009](0009-one-product-contract.md),
-  [ADR 0010](0010-rust-application-language.md), DEC-022 (language parity),
+  [ADR 0012](0012-rust-application-language.md), DEC-022 (language parity),
   DEC-025 (framework distribution), DEC-026 (production profile), DEC-028
   (worker readiness), DEC-063 (Sol-to-Sol identity), DEC-064 (observability
   identity), `internal/specs/framework-conventions.md`,
@@ -180,7 +180,7 @@ qualification evidence, not a permanent support tier. This record defines how
 that evidence is communicated as capability status and who owns the policy
 being measured.
 
-ADR 0010's "first-class Rust language" means membership in the contract under
+ADR 0012's "first-class Rust language" means membership in the contract under
 this record. Rust's capability status follows from conformance and
 qualification results, not from the language being in the contract.
 

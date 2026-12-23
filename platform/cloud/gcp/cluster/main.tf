@@ -8,7 +8,7 @@ terraform {
     }
     google = {
       source  = "hashicorp/google"
-      version = "~> 5.25"
+      version = "~> 6.0"
     }
     kubernetes = {
       source  = "hashicorp/kubernetes"
@@ -65,6 +65,16 @@ resource "google_compute_router_nat" "main" {
   source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
 }
 
+data "google_compute_zones" "available" {
+  project = var.project_id
+  region  = var.region
+  status  = "UP"
+}
+
+locals {
+  node_zones = length(var.node_zones) > 0 ? var.node_zones : [data.google_compute_zones.available.names[0]]
+}
+
 resource "google_container_cluster" "main" {
   name     = var.cluster_name
   location = var.region
@@ -74,7 +84,7 @@ resource "google_container_cluster" "main" {
   remove_default_node_pool = true
   initial_node_count       = 1
 
-  node_locations = ["${var.region}-a"]
+  node_locations = local.node_zones
 
   network    = google_compute_network.main.id
   subnetwork = google_compute_subnetwork.main.id
@@ -86,6 +96,12 @@ resource "google_container_cluster" "main" {
 
   workload_identity_config {
     workload_pool = "${var.project_id}.svc.id.goog"
+  }
+
+  # The Secret Manager add-on projects provider-backed values as mounted files.
+  # Its rotation policy is the add-on's, not a per-Pod watcher.
+  secret_manager_config {
+    enabled = true
   }
 
   datapath_provider = "ADVANCED_DATAPATH"
@@ -110,12 +126,25 @@ resource "google_container_cluster" "main" {
   }
 }
 
+resource "google_service_account" "node" {
+  project      = var.project_id
+  account_id   = "${var.cluster_name}-node"
+  display_name = "Sol GKE node identity for ${var.cluster_name}"
+  description  = "Dedicated node identity for ${var.cluster_name}; never the project's shared default Compute Engine service account."
+}
+
+resource "google_project_iam_member" "node_default" {
+  project = var.project_id
+  role    = "roles/container.defaultNodeServiceAccount"
+  member  = "serviceAccount:${google_service_account.node.email}"
+}
+
 resource "google_container_node_pool" "main" {
   name     = "${var.cluster_name}-nodes"
   cluster  = google_container_cluster.main.id
   location = var.region
 
-  node_locations = ["${var.region}-a"]
+  node_locations = local.node_zones
   node_count     = var.node_count
 
   node_config {
@@ -124,7 +153,8 @@ resource "google_container_node_pool" "main" {
     disk_type    = "pd-balanced"
     image_type   = "COS_CONTAINERD"
 
-    oauth_scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+    service_account = google_service_account.node.email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
 
     workload_metadata_config {
       mode = "GKE_METADATA"
@@ -149,16 +179,8 @@ resource "google_artifact_registry_repository" "images" {
   description   = "Container images for ${var.cluster_name} Sol workspace"
 }
 
-data "google_compute_default_service_account" "default" {
-  project = var.project_id
-}
-
 locals {
-  gke_node_service_account = (
-    google_container_node_pool.main.node_config[0].service_account == "default"
-    ? data.google_compute_default_service_account.default.email
-    : google_container_node_pool.main.node_config[0].service_account
-  )
+  gke_node_service_account = google_service_account.node.email
 }
 
 resource "google_artifact_registry_repository_iam_member" "gke_pull" {
@@ -185,6 +207,7 @@ resource "google_sql_database_instance" "postgres" {
 
   settings {
     tier                        = var.sql_tier
+    edition                     = var.sql_edition
     availability_type           = var.sql_high_availability ? "REGIONAL" : "ZONAL"
     deletion_protection_enabled = var.sql_deletion_protection
     disk_autoresize             = true
@@ -281,6 +304,7 @@ resource "google_project_iam_custom_role" "provisioner_cluster_access" {
     "container.clusters.list",
     "container.clusters.getCredentials",
     "container.clusters.connect",
+    "container.serviceAccounts.createToken",
   ]
 }
 

@@ -66,6 +66,19 @@ let http_status_of_int = function
   | n -> `Code n
 ;;
 
+let discard_body (body : Cohttp_eio.Body.t) =
+  let buffer = Cstruct.create 65536 in
+  let rec loop () =
+    try
+      match Eio.Flow.single_read body buffer with
+      | 0 -> ()
+      | _ -> loop ()
+    with
+    | End_of_file -> ()
+  in
+  loop ()
+;;
+
 let read_body_limited headers (body : Cohttp_eio.Body.t) max_bytes =
   let too_large_from_header =
     match Http.Header.get headers "content-length" with
@@ -93,6 +106,7 @@ let auth_result
       ?fetch_jwks
       ?fetch_workload_jwks
       ?workload_identity
+      ?(report_error = fun ~operation:_ ~exn:_ -> ())
       auth_cfg
       headers
   =
@@ -107,11 +121,23 @@ let auth_result
   with
   | Error (`Unauthorized _) -> Error Response.unauthorized
   | Error (`Forbidden _) -> Error Response.forbidden
-  | Error (`Server_error msg) -> Error (Response.internal_error msg)
+  | Error (`Server_error msg) ->
+    (* Authentication failures are visible to unauthenticated callers. Keep the detail in
+       the operator log and return the same generic body as a handler exception; a JWKS
+       error must not disclose the issuer host or provider exception text. *)
+    report_error ~operation:"authentication" ~exn:(Failure msg);
+    Error (Response.internal_error "Internal server error")
   | Ok ctx -> Ok ctx
 ;;
 
-let authenticate_route ?fetch_jwks ?fetch_workload_jwks ?workload_identity route headers =
+let authenticate_route
+      ?fetch_jwks
+      ?fetch_workload_jwks
+      ?workload_identity
+      ?report_error
+      route
+      headers
+  =
   if route.Route.is_external
   then Ok None
   else
@@ -119,6 +145,7 @@ let authenticate_route ?fetch_jwks ?fetch_workload_jwks ?workload_identity route
       ?fetch_jwks
       ?fetch_workload_jwks
       ?workload_identity
+      ?report_error
       `Workload_identity
       headers
     |> Result.map Option.some
@@ -205,6 +232,7 @@ let dispatch_unguarded
                    ?fetch_jwks
                    ?fetch_workload_jwks
                    ?workload_identity
+                   ~report_error
                    metrics_auth
                    headers
                in
@@ -244,6 +272,7 @@ let dispatch_unguarded
                  ?fetch_jwks
                  ?fetch_workload_jwks
                  ?workload_identity
+                 ~report_error
                  route
                  headers
              in
@@ -395,8 +424,10 @@ let refuse_non_https_jwks metrics_auth =
 ;;
 
 let api_key_reader ~env ~required =
-  match Sol_runtime.setting "SOL_API_KEY_FILE", Sol_runtime.setting "SOL_API_KEY" with
-  | Some path, _ ->
+  (* One routing rule for provider-backed and environment values: an explicit
+     [SOL_API_KEY_FILE], then the mounted secrets directory, then the environment. *)
+  match Sol_runtime.secret_file ~name:"SOL_API_KEY" with
+  | Some path ->
     (try
        let key = String.trim (Eio.Path.load Eio.Path.(env#fs / path)) in
        if key = ""
@@ -407,12 +438,13 @@ let api_key_reader ~env ~required =
      | (Out_of_memory | Stack_overflow | Sys.Break) as exn -> raise exn
      | exn ->
        Error
-         (`Config
-             ("could not read SOL_API_KEY_FILE " ^ path ^ ": " ^ Printexc.to_string exn)))
-  | None, Some key -> Ok (fun () -> Some key)
-  | None, _ when required ->
-    Error (`Config "API key auth configured but SOL_API_KEY/SOL_API_KEY_FILE is not set")
-  | None, _ -> Ok (fun () -> None)
+         (`Config ("could not read API key file " ^ path ^ ": " ^ Printexc.to_string exn)))
+  | None ->
+    (match Sol_runtime.setting "SOL_API_KEY" with
+     | Some key -> Ok (fun () -> Some key)
+     | None when required ->
+       Error (`Config "API key auth configured but SOL_API_KEY is not set")
+     | None -> Ok (fun () -> None))
 ;;
 
 let workload_identity_requested routes metrics_auth =
@@ -425,29 +457,83 @@ let workload_identity_requested routes metrics_auth =
 let workload_identity_config routes metrics_auth =
   if not (workload_identity_requested routes metrics_auth)
   then Ok None
-  else
+  else (
+    let nonempty name value =
+      if String.trim value = ""
+      then Error (`Config (Printf.sprintf "%s must not be empty" name))
+      else Ok value
+    in
     let* audience =
       match Sol_runtime.setting "SOL_UNIT" with
-      | Some unit -> Ok unit
+      | Some unit -> nonempty "SOL_UNIT" unit
       | None ->
         Error
           (`Config
               "a route uses Workload_identity auth but SOL_UNIT is not set; the callee's \
                own unit is required to check the token audience")
     in
+    let* subject_scheme =
+      (* [Sol_runtime.setting] treats an empty value as absent. The scheme is the
+         one exception where absence has a compatibility default; an explicitly
+         empty value must not silently select Kubernetes. *)
+      match Sys.getenv_opt "SOL_WORKLOAD_SUBJECT_SCHEME" with
+      | None -> Ok Auth.Kubernetes_service_account
+      | Some "" -> Error (`Config "SOL_WORKLOAD_SUBJECT_SCHEME must not be empty")
+      | Some raw ->
+        (match Auth.subject_scheme_of_string raw with
+         | Ok scheme -> Ok scheme
+         | Error message -> Error (`Config message))
+    in
     let callers =
       match Sol_runtime.setting "SOL_CALLED_BY" with
       | None -> []
       | Some raw -> Auth.callers_of_projection raw
     in
-    match Sol_runtime.setting "SOL_TRUSTED_WORKLOAD_ISSUER" with
-    | None ->
-      Error
-        (`Config
-            "a route requires Sol workload authentication but \
-             SOL_TRUSTED_WORKLOAD_ISSUER is not set by Sol's target capability \
-             projection")
-    | Some trusted_issuer -> Ok (Some { Auth.audience; callers; trusted_issuer })
+    let* () =
+      match Auth.validate_callers subject_scheme callers with
+      | Ok () -> Ok ()
+      | Error message -> Error (`Config message)
+    in
+    let* trusted_issuer =
+      match Sol_runtime.setting "SOL_TRUSTED_WORKLOAD_ISSUER" with
+      | Some issuer -> nonempty "SOL_TRUSTED_WORKLOAD_ISSUER" issuer
+      | None ->
+        Error
+          (`Config
+              "a route requires Sol workload authentication but \
+               SOL_TRUSTED_WORKLOAD_ISSUER is not set by Sol's target capability \
+               projection")
+    in
+    let* trusted_jwks_uri =
+      match Sol_runtime.setting "SOL_TRUSTED_WORKLOAD_JWKS_URI" with
+      | None -> Ok None
+      | Some raw ->
+        let raw = String.trim raw in
+        if raw = ""
+        then Error (`Config "SOL_TRUSTED_WORKLOAD_JWKS_URI must not be empty")
+        else (
+          let uri = Uri.of_string raw in
+          match Uri.scheme uri, Uri.host uri, Uri.userinfo uri with
+          | Some "https", Some host, None when host <> "" -> Ok (Some raw)
+          | _ ->
+            Error
+              (`Config "SOL_TRUSTED_WORKLOAD_JWKS_URI must be an absolute https:// URL"))
+    in
+    let* () =
+      match subject_scheme, trusted_jwks_uri with
+      | Auth.Google_oidc_service_account, None ->
+        Error
+          (`Config
+              "the Google OIDC subject scheme requires SOL_TRUSTED_WORKLOAD_JWKS_URI; \
+               Google's discovery JWKS origin differs from its issuer")
+      | Auth.Kubernetes_service_account, Some _ ->
+        Error
+          (`Config
+              "SOL_TRUSTED_WORKLOAD_JWKS_URI is only supported for the Google OIDC \
+               subject scheme; Kubernetes keeps same-origin discovery")
+      | _ -> Ok ()
+    in
+    Ok (Some { Auth.audience; callers; trusted_issuer; trusted_jwks_uri; subject_scheme }))
 ;;
 
 let emit_request_observation
@@ -517,6 +603,7 @@ let emit_request_observation
 module For_testing = struct
   let respond_or_500 ?report_error = respond_or_500 ?report_error
   let reset_jwks_cache () = Auth_cache.clear ()
+  let cached_jwks_urls () = Auth_cache.urls ()
 
   let seed_stale_jwks_cache ~url ~age_s ~jwks =
     Auth_cache.replace
@@ -562,9 +649,40 @@ module For_testing = struct
   let parse_called_by = Auth.callers_of_projection
   let workload_identity_requested = workload_identity_requested
   let jwks_uri_of_discovery = Auth_internal.jwks_uri_of_discovery
+  let numeric_https_uri = Auth_internal.numeric_https_uri
 end
 
 module Make (H : HANDLER) = struct
+  (* A duplicate method+pattern silently shadows the later route. An external route before
+     an internal one would expose the later handler without its workload-identity check,
+     so this is a startup configuration error rather than a first-match lookup decision. *)
+  let normalized_pattern (pattern : Route.pattern) =
+    let segments =
+      pattern.segments
+      |> List.map (function
+        | Route.Literal value -> "L:" ^ value
+        | Route.Param _ -> "P:")
+      |> String.concat "/"
+    in
+    segments ^ if pattern.trailing_slash then "/" else ""
+  ;;
+
+  let duplicate_route routes =
+    let seen = Hashtbl.create (List.length routes) in
+    let rec loop = function
+      | [] -> None
+      | (route : Route.t) :: rest ->
+        let normalized = normalized_pattern route.pattern in
+        let key = route.method_, normalized in
+        if Hashtbl.mem seen key
+        then Some (Route.pattern_to_string route.pattern)
+        else (
+          Hashtbl.add seen key ();
+          loop rest)
+    in
+    loop routes
+  ;;
+
   let run
         ~(env :
            < net : _ Eio.Net.t
@@ -582,6 +700,18 @@ module Make (H : HANDLER) = struct
         ?on_listen
         ()
     =
+    let* () =
+      match duplicate_route H.routes with
+      | None -> Ok ()
+      | Some pattern ->
+        Error
+          (`Config
+              (Printf.sprintf
+                 "duplicate route %S: every method+pattern pair must be unique, because \
+                  a                 later duplicate is otherwise unreachable and may \
+                  hide an internal                 handler behind a public one"
+                 pattern))
+    in
     let* port =
       match Sol_runtime.setting "PORT" with
       | None -> Ok port
@@ -624,7 +754,12 @@ module Make (H : HANDLER) = struct
     let* () = refuse_non_https_jwks metrics_auth in
     let* read_api_key = api_key_reader ~env ~required:(api_key_required metrics_auth) in
     let* workload_identity = workload_identity_config H.routes metrics_auth in
-    let fetch_workload_jwks = Auth_internal.fetch_workload_jwks_over_https ~env in
+    let fetch_workload_jwks =
+      match workload_identity with
+      | Some { Auth.trusted_jwks_uri = Some uri; _ } ->
+        fun _ -> Auth_internal.fetch_jwks_over_https ~env uri
+      | _ -> Auth_internal.fetch_workload_jwks_over_https ~env
+    in
     let lifecycle = Lifecycle.create () in
     let signal_stop, signal_stop_r = Eio.Promise.create () in
     let await_stop () =
@@ -675,10 +810,20 @@ module Make (H : HANDLER) = struct
            in
            let send_response response =
              let body_str = response.Response.body in
+             (* The service reads a request body only after routing/auth, so an early
+                response (401/404/405/413/503) leaves bytes unread. Keep-alive would then
+                parse the body as the next request on the same connection (request
+                desynchronization). The documented contract is one request per connection;
+                enforce it rather than relying on the client to close. *)
              let headers =
+               response.Response.headers
+               |> List.filter (fun (name, _) ->
+                 not (String.equal (String.lowercase_ascii name) "connection"))
+               |> fun headers ->
                Http.Header.of_list
                  (("content-length", string_of_int (String.length body_str))
-                  :: response.Response.headers)
+                  :: ("connection", "close")
+                  :: headers)
              in
              Cohttp_eio.Server.respond
                ~status:(http_status_of_int response.Response.status)
@@ -686,11 +831,23 @@ module Make (H : HANDLER) = struct
                ~body:(Cohttp_eio.Body.of_string body_str)
                ()
            in
+           let drain_error_body () =
+             try
+               Eio.Time.with_timeout_exn env#clock 1.0 (fun () ->
+                 match
+                   read_body_limited (Http.Request.headers req) body max_body_bytes
+                 with
+                 | Some _ -> ()
+                 | None -> discard_body body)
+             with
+             | Eio.Time.Timeout -> ()
+           in
            match Lifecycle.begin_request lifecycle with
            | None ->
              let response =
                { Response.status = 503; headers = [ "content-length", "0" ]; body = "" }
              in
+             drain_error_body ();
              observe_request response.Response.status;
              send_response response
            | Some lease ->
@@ -717,6 +874,7 @@ module Make (H : HANDLER) = struct
                       req
                       body
                   in
+                  if response.Response.status >= 400 then drain_error_body ();
                   observe_request response.Response.status;
                   send_response response)
          in

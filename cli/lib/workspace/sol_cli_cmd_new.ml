@@ -216,7 +216,7 @@ let new_svc ?language arg =
      Sol_cli_report.app "\nDone.  Build: dune build %s/bin/main.exe" dir
    | Sol_cli_compat.Typescript ->
      Sol_cli_report.app
-       "\nDone.  Install and build:\n  cd %s && npm install && npm run build"
+       "\nDone.  Install and build:\n  cd %s && npm ci && npm run build"
        dir
    | Sol_cli_compat.Rust ->
      Sol_cli_report.app "\nDone.  Build: cargo build --manifest-path %s/Cargo.toml" dir);
@@ -232,7 +232,7 @@ let new_worker ?language arg =
      Sol_cli_report.app "  dune build %s/bin/main.exe" dir
    | Sol_cli_compat.Typescript ->
      Sol_cli_report.app
-       "\nDone.  Install and build:\n  cd %s && npm install && npm run build"
+       "\nDone.  Install and build:\n  cd %s && npm ci && npm run build"
        dir
    | Sol_cli_compat.Rust ->
      Sol_cli_report.app
@@ -245,25 +245,22 @@ let new_worker ?language arg =
 ;;
 
 let new_fn ?language arg =
-  match Option.value ~default:Sol_cli_compat.Ocaml language with
-  | Sol_cli_compat.Typescript ->
-    Error
-      "TypeScript -fn is not supported yet: Sol has no TypeScript function runtime \
-       contract. Use --language ocaml, or track the -fn capability in \
-       internal/specs/framework-conventions.md."
-  | Sol_cli_compat.Ocaml ->
-    let* dir = new_component Function ?language ~label:"fn" arg in
-    Sol_cli_report.app "\nDone.  Build: dune build %s/bin/main.exe" dir;
-    Ok ()
-  | Sol_cli_compat.Rust ->
-    let* dir = new_component Function ?language ~label:"fn" arg in
-    Sol_cli_report.app
-      "\n\
-       Done.  Set the real schedule in %s/sol.toml, then: cargo build --manifest-path \
-       %s/Cargo.toml"
-      dir
-      dir;
-    Ok ()
+  let* dir = new_component Function ?language ~label:"fn" arg in
+  (match Option.value ~default:Sol_cli_compat.Ocaml language with
+   | Sol_cli_compat.Ocaml ->
+     Sol_cli_report.app "\nDone.  Build: dune build %s/bin/main.exe" dir
+   | Sol_cli_compat.Typescript ->
+     Sol_cli_report.app
+       "\nDone.  Install and build:\n  cd %s && npm ci && npm run build"
+       dir
+   | Sol_cli_compat.Rust ->
+     Sol_cli_report.app
+       "\n\
+        Done.  Set the real schedule in %s/sol.toml, then: cargo build --manifest-path \
+        %s/Cargo.toml"
+       dir
+       dir);
+  Ok ()
 ;;
 
 let event_vars ~ws ~team ~name =

@@ -269,12 +269,10 @@ let adopt
                candidate.address)
         | Some resource ->
           let observed = Option.value resource.identifier ~default:"" in
-          let agrees =
-            Sol_cli_string.is_blank observed
-            || Sol_cli_string.contains ~needle:observed candidate.import_identity
-            || Sol_cli_string.contains ~needle:candidate.import_identity observed
-          in
-          if agrees
+          if
+            Sol_cli_ownership_reconciliation.adopted_identity_agrees
+              ~observed
+              ~import_identity:candidate.import_identity
           then Ok ()
           else
             Error
@@ -756,7 +754,10 @@ let apply_deps
                 with
                 | Ok () -> Ok ()
                 | Error message -> Error (Sol_cli_cloud_apply.Refused message))
-             | Error _ -> Ok ()))
+             | Error failure ->
+               Error
+                 (Sol_cli_cloud_apply.Refused
+                    (Sol_cli_provider_registry.resolution_failure_to_string failure))))
     ; cloud_ready =
         (fun cluster ->
           if cluster.ready ()
@@ -1296,11 +1297,12 @@ let destroy_deps
     let open Sol_cli_workload_scope in
     match Sol_cli_config.destination_of_target target_cfg with
     | Error message ->
-      Workloads_not_releasable
-        (Printf.sprintf
-           "the target's cluster could not be addressed, so there is no cluster to \
-            release from (%s)"
-           message)
+      Workloads_unestablished
+        { namespace = ""
+        ; kind = None
+        ; operation = "resolving the cluster"
+        ; reason = message
+        }
     | Ok destination ->
       let ctx = Sol_cli_kube_destination.context_of_destination destination in
       let workspace = workspace_name () in

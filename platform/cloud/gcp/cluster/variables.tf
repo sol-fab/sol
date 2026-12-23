@@ -13,6 +13,15 @@ variable "cluster_endpoint_cidr" {
   description = "The single CIDR allowed to reach the public GKE control-plane endpoint. Empty leaves the endpoint unrestricted; a production profile requires a value and refuses 0.0.0.0/0."
   type        = string
   default     = ""
+
+  validation {
+    condition = (
+      var.cluster_endpoint_cidr == ""
+      || (can(cidrhost(var.cluster_endpoint_cidr, 0))
+      && var.cluster_endpoint_cidr != "0.0.0.0/0")
+    )
+    error_message = "cluster_endpoint_cidr must be empty or a valid, non-world CIDR; an explicit 0.0.0.0/0 is never accepted."
+  }
 }
 
 variable "cluster_name" {
@@ -50,6 +59,12 @@ variable "sql_tier" {
   description = "Cloud SQL machine tier"
   type        = string
   default     = "db-g1-small"
+}
+
+variable "sql_edition" {
+  description = "Cloud SQL edition; the small shared-core tier is Enterprise, not Enterprise Plus"
+  type        = string
+  default     = "ENTERPRISE"
 }
 
 variable "sql_disk_gb" {
@@ -171,6 +186,12 @@ variable "node_machine_type" {
   description = "Machine type for the platform's nodes. It must hold the platform's own largest request on ONE node: a redpanda broker asks 2 CPU and the loki chart's chunks cache 9.6 GiB, against about 3.9 CPU / 13 GiB allocatable on e2-standard-4 and 1.93 CPU / 5.88 GiB on e2-standard-2. internal/ci/check_node_shape_fits_platform.py holds that fit (FND-0066)."
   type        = string
   default     = "e2-standard-4"
+}
+
+variable "node_zones" {
+  description = "Optional explicit zone list for the GKE control plane/node pool. Empty uses the first UP zone the provider reports for the region, so regions without an -a zone are valid; the pool keeps one zone and the four-node count."
+  type        = list(string)
+  default     = []
 }
 
 variable "node_disk_gb" {

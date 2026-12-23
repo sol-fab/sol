@@ -233,6 +233,23 @@ def check_deploy_rbac(root):
             "FAIL: the Kafka CA reader must grant exactly get on the",
             "      redpanda-default-cert Secret in the redpanda namespace",
         )
+    for binding in (
+        r for r in found if r.type in ("kubernetes_role_binding", "kubernetes_cluster_role_binding")
+    ):
+        for subject in tfconfig.blocks(binding.body, "subject"):
+            kind = literal(subject.get("kind"))
+            api_group = literal(subject.get("api_group"))
+            if kind == "ServiceAccount" and api_group not in ("", None):
+                fail(
+                    "FAIL: a ServiceAccount RBAC subject carries apiGroup",
+                    f"      {api_group!r}; Kubernetes requires an empty apiGroup for",
+                    "      ServiceAccount subjects.",
+                )
+            if kind in ("User", "Group") and api_group != "rbac.authorization.k8s.io":
+                fail(
+                    "FAIL: a User/Group RBAC subject does not carry the RBAC apiGroup:",
+                    f"      {binding.name}.{kind} has {api_group!r}.",
+                )
     ca_binding = find(found, "kubernetes_role_binding", "sol_kafka_ca_reader")
     ca_binding_ok = ca_binding is not None and (
         (tfconfig.blocks(ca_binding.body, "metadata") or [{}])[0].get("namespace")
@@ -245,6 +262,30 @@ def check_deploy_rbac(root):
     )
     if not ca_binding_ok:
         fail("FAIL: the Kafka CA reader Role is not bound to sol:deployers in redpanda")
+    network_facts = root / "platform/cloud/modules/platform/platform_network_facts.tf"
+    if not network_facts.is_file():
+        fail(f"FAIL: {network_facts} is missing")
+    network_binding = find(
+        tfconfig.resources(network_facts, kinds=("resource",)),
+        "kubernetes_role_binding",
+        "network_facts",
+    )
+    if network_binding is None:
+        fail("FAIL: kubernetes_role_binding.network_facts not found")
+    network_subjects = tfconfig.blocks(network_binding.body, "subject")
+    if not any(
+        literal(subject.get("kind")) == "ServiceAccount"
+        and literal(subject.get("name"))
+        == "${kubernetes_service_account_v1.sol_deploy.metadata[0].name}"
+        and literal(subject.get("namespace"))
+        == "${kubernetes_service_account_v1.sol_deploy.metadata[0].namespace}"
+        and literal(subject.get("api_group")) in ("", None)
+        for subject in network_subjects
+    ):
+        fail(
+            "FAIL: network_facts does not bind the deploy ServiceAccount;",
+            "      the deploy identity cannot read the database-egress fact.",
+        )
     lease = find(found, "kubernetes_role", "sol_boundary_lease")
     if lease is None:
         fail("FAIL: kubernetes_role.sol_boundary_lease not found")
@@ -342,11 +383,21 @@ def check_identities(root):
     provisioner_rbac = root / "platform/cloud/modules/platform/platform_provisioner_rbac.tf"
     if not provisioner_rbac.is_file():
         fail(f"FAIL: {provisioner_rbac} is missing")
-    if any({"escalate", "bind"} & set(verbs) for r in tfconfig.resources(provisioner_rbac, kinds=("resource",)) for _, verbs, _ in rules(r)):
+    provisioner_rules = [
+        verbs
+        for r in tfconfig.resources(provisioner_rbac, kinds=("resource",))
+        for _, verbs, _ in rules(r)
+    ]
+    if any({"escalate", "bind", "*"} & set(verbs) for verbs in provisioner_rules):
         fail(
             "FAIL: the steady-state platform provisioner RBAC grants escalate/bind;",
             "      the deploy ClusterRole must be created inside the bootstrap-admin",
             "      window, not by widening the provisioner's standing authority.",
+        )
+    if any(set(verbs) - {"get", "list", "watch"} for verbs in provisioner_rules):
+        fail(
+            "FAIL: the steady-state platform provisioner RBAC is not read-only;",
+            "      chart mutations belong inside the bootstrap-admin window.",
         )
 
 

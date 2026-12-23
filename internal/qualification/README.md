@@ -67,6 +67,82 @@ success. A skipped capability is named as skipped; it is not silently promoted.
 10. Live cloud qualification may incur cost. Do not start it without explicit operator
    authorization.
 
+
+### Grafana OIDC preflight
+
+Every platform install publishes Grafana with OIDC, regardless of the
+certificate issuer (staging included). Terraform's
+`grafana_oidc_client_id`/`grafana_oidc_client_secret` default to empty, so a
+missing client would otherwise surface only after the cluster and database
+exist. `require_grafana_oidc_inputs` refuses before mutation and names the
+redirect URI (`https://grafana.<base_domain>/login/generic_oauth`) and the
+missing `TF_VAR_grafana_oidc_*` names without recording their values. A custom
+provider additionally requires the authorization, token and userinfo URLs.
+
+### Local OAuth client files
+
+Provider OAuth client JSON is operator input, never repository content. Keep it under
+`.qualification/oauth/` (ignored by Git, directory mode `0700`, files mode `0600`), for
+example `oauth-sol-aws-client.json` and `oauth-sol-gcp-client.json`. Export the two
+Terraform variables in the run shell, without echoing the secret:
+
+```sh
+client=".qualification/oauth/oauth-sol-aws-client.json"   # or the GCP file; run from the repo root
+export TF_VAR_grafana_oidc_client_id="$(jq -r .web.client_id "$client")"
+export TF_VAR_grafana_oidc_client_secret="$(jq -r .web.client_secret "$client")"
+```
+
+The client's redirect URI must be
+`https://grafana.<base_domain>/login/generic_oauth`. Do not paste the secret into an
+issue, run record, attempt log, PR, or shell history; evidence records only whether the
+inputs were present. A run that cannot find them refuses before provisioning (see
+`require_grafana_oidc_inputs`).
+
+### GCP quota preflight
+
+The GCP provider runs `require_gcp_ssd_headroom` before the first mutation. It
+reads the region's `SSD_TOTAL_GB` quota and computes the profile footprint from
+the same `TFVARS` the deployment receives, falling back to `TF_VAR_node_count`
+(default 4) and `TF_VAR_node_disk_gb` (default 100): node boot disks, plus 60GB
+for the three 20Gi broker volumes and 20GB for the monitoring PVCs. A
+non-literal `tfvars` sizing value is refused rather than silently replaced.
+Insufficient or unreadable quota refuses with the limit/usage/required numbers.
+
+It also reports a conservative one-node upgrade budget separately (Sol does
+not pin `upgrade_settings`, so this is a planning assumption until the actual
+GKE surge is confirmed). The current 100GB-node
+profile needs 480GB initially, leaving 20GB of a 500GB quota; a surge node would
+bring the transient requirement to 580GB, so the preflight warns that the node
+pool cannot be upgraded within quota even though the initial apply fits. The
+warning is not a substitute for the provider's own enforcement.
+
+This is independent of the ACME rate-limit check: a passing certificate preflight
+does not establish disk quota, and vice versa. The storage-default decision
+process and required live measurements are in
+[`gcp/storage-baseline-plan.md`](gcp/storage-baseline-plan.md).
+
+### Rate-limit preflight
+
+Before either provider creates billable resources, `require_letsencrypt_headroom` runs
+`internal/qualification/letsencrypt_preflight.py` when the attempt uses
+`cluster_issuer: letsencrypt-prod`. It checks the platform's two certificate names
+(`argocd.<base_domain>`, `grafana.<base_domain>`) against public Certificate Transparency
+history for the Let's Encrypt duplicate-certificate window (5 per exact identifier set in
+168h). It also reserves each attempted certificate in a durable local ledger under
+`XDG_DATA_HOME/sol/qualification/letsencrypt-issuance.json`, so repeated campaigns cannot
+silently exhaust the same window when CT logs lag.
+
+If a cloud phase fails on the CA's `429 ... retry after ...` response, the harness records
+that window in `letsencrypt-blocked.json` beside the issuance ledger; the next attempt refuses
+before provisioning until the window passes.
+
+This is a best-effort guard, not an authoritative reservation: Let's Encrypt has no
+remaining-quota API, and CT can be incomplete or delayed. A successful check does not
+guarantee issuance. An unreadable CT response fails closed; an operator can explicitly set
+`SOL_LE_PREFLIGHT=allow-unknown` (CT unavailable) or `SOL_LE_PREFLIGHT=off` (skip the check).
+The reservation is conservative: a failed attempt still consumes its slot until the 168h
+window passes.
+
 ## Releases versus features — which method verifies what
 
 **The harness qualifies releases. Direct runs verify features.**
@@ -108,6 +184,14 @@ Existing live entry points and matrices retain their current authority.
   worker effect.
 - `gcp/live-qual.sh` — GCP lifecycle/application qualification and provider-backed absence
   inventory.
+- `secrets/` — provider-backed application-secret feature verification through the shared
+  scenario runner: CSI projection, no Kubernetes mirror, per-unit authorization and
+  revocation, rotation, missing-authority fail-closed behavior, namespace recovery and
+  provider-side absence. It is registered in the scenario catalog as implemented-unqualified;
+  it is not a release record until the canonical contract gains the claim family.
+- `record.sh` — emits a provider qualification record from the attempt ledger and an
+  explicit evidence manifest using the verified `qualification-release` evaluator
+  artifact. The harness owns the manifest's claim/evidence choices.
 - provider matrices — claims, required evidence class, scenario, pass condition, and current
   evidence references.
 - `observability/observability-diagnostic-matrix.md` — observability claims.
@@ -125,6 +209,52 @@ GCP skips bootstrap mutation entirely.
 
 The offline harness tests protect fail-closed behavior and evidence accounting. They are regression
 tests, not substitutes for live evidence.
+
+## Mixed serverless + Kubernetes qualification
+
+The AWS and GCP rows support an optional mixed scenario with `MIXED=1`. The target must
+declare `execution: mixed`; the AWS row refuses `MIXED=1` otherwise rather than sending
+the function through the Kubernetes renderer. The row adds the candidate's `probe_fn` to
+its application unit set, so the serverless function is built, published and deployed by
+Sol alongside the existing Kubernetes workloads.
+
+For AWS, start from
+[`aws/aws-mixed-target.example.yml`](aws/aws-mixed-target.example.yml) and use a distinct
+environment name, for example `TARGET=mixed/aws/us-east-1`. Do not copy it under the
+tracked `prod` environment: the local environments file may only add keys the tracked
+file leaves unset (DEC-047), and `prod` already sets `cluster_name`. The example carries
+the issuer, Terraform var file, endpoint CIDR and target identity the prepare phase
+requires.
+
+After the normal application transaction, the provider hook applies a persisted plan:
+
+1. `sol plan <target> --out` writes the transition for both components.
+2. `sol deploy --plan` applies it.
+3. The same plan is applied again; a destructive operation in the reapply fails the row.
+4. A genuine desired-state update changes the Kubernetes target's `scale_min` from 1 to
+   `MIXED_UPDATE_REPLICAS` (default 2), writes a second persisted plan, applies it, and
+   verifies the live Deployment replicas.
+5. The row injects a safe Kubernetes image-verification failure after the serverless
+   component has applied, requires the partial-apply message, verifies the existing
+   Kubernetes Deployment was not changed, then applies the valid update plan to recover.
+6. The unrelated Kubernetes service is checked with `kubectl rollout status`.
+7. The provider-native serverless function is observed (`aws lambda get-function` or
+   `gcloud run jobs describe`).
+8. During destroy, the same provider read must positively report the function absent; an
+   unreadable or forbidden answer is UNKNOWN and fails the row.
+
+The evidence is written to `mixed-plan.json`, `mixed-plan.log`, `mixed-apply.log`,
+`mixed-reapply.log`, `mixed-update-plan.json`, `mixed-update-apply.log`,
+`mixed-update-reapply.log`, `mixed-partial-failure.log`, `mixed-recovery.log`,
+`mixed-unrelated-k8s.log`, `mixed-serverless.json` and `mixed-evidence.txt`. AWS and GCP each record their own evidence and verdict; neither
+provider's mixed evidence promotes the other's claim.
+
+The mode is implemented in both harnesses but **not live-qualified** until an authorized
+attempt produces those files for the candidate. The persisted-plan mechanism is tested
+offline by `cli/test/test_mixed_plan.sh` and the transition/mixed-apply inline tests; the
+provider hooks and the target-disposition guard are tested by
+`internal/ci/test_mixed_qual_hooks.sh`. Those are mechanism evidence, not provider
+behavior. No mixed row is currently claimed in either provider matrix.
 
 ## Managed Kafka evidence
 
@@ -176,3 +306,53 @@ commands/observations used for each affected row, deviations, teardown result, a
 Do not add chronological incident narrative to this README or to run procedures. Historical
 attempts remain available in Git; records still cited by a current matrix remain live evidence.
 Actionable work belongs in GitHub Issues.
+
+## Provider records and evidence archives
+
+A live attempt's phase ledger is the attempt authority: AWS has always written
+`phase-verdicts.txt`; GCP now writes the same ledger for `prepare`, `cloud`,
+`app`, `destroy`, `identity` and `verify`. A record is emitted only from that
+ledger plus an explicit evidence manifest:
+
+```sh
+SOL_QUALIFICATION_EVALUATOR=/path/to/qualification-release \
+  internal/qualification/record.sh \
+    --provider aws \
+    --attempt-dir "$LOG_DIR" \
+    --candidate "$SOL_CANDIDATE" \
+    --auto \
+    --out aws-record.json
+```
+
+`qualification-release` is the evaluator artifact built from the release tag and
+attached to the draft. `--auto` invokes `evidence_manifest.py`, which derives the required claims, phases,
+profile and selection from the canonical contract and maps each claim family to
+the evidence its operation produced (`app-transaction.log` /
+`app-transaction-{ocaml,ts}.txt`, `cloud-destroy.log` + pre-teardown identities
+for AWS I8, the phase transcripts, the target declaration, provider boundary and
+permission evidence). It refuses a contract family or phase with no producer
+mapping rather than omitting it. `--manifest` remains available for a reviewed
+explicit map.
+
+The adapter (`emit-record`) fills in the attempt identity,
+contract id/digest and evaluator identity, hashes every evidence file, checks
+the exact lifecycle phase sequence and per-provider claim set, and validates the
+emitted record through `load_record` before writing it.
+
+The manifest names evidence; it does not name policy. It contains `provider`,
+`harness_revision`, a typed `profile` object (`production-single-region/v1` plus
+its observation IDs), `selection`, `boundary`, `permission_binding`, `phases`,
+`observations` and `claims`. The evaluator refuses a record whose profile is
+missing, not the contract's profile, or supported only by mechanism evidence. Each evidence entry is
+`{"path": "<inside attempt dir>", "class": "mechanism"|"behavioral"}`. A claim
+names observation IDs, never its own evidence. Provider-specific omissions must
+be contract exceptions; a record cannot invent one.
+
+Package each provider's attempt directory as an uncompressed-content tarball
+named `aws-evidence.tar.gz` / `gcp-evidence.tar.gz` (no absolute paths, `..`, or
+links) and attach it beside `aws-record.json` / `gcp-record.json`. Promotion
+extracts it with traversal/link refusal and runs the verified evaluator over the
+record and that directory.
+
+Historical records are not retrofitted: alpha.44 and alpha.52 predate this
+contract and cannot authorize promotion.

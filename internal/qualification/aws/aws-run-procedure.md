@@ -30,7 +30,9 @@ transport only (`internal/qualification/transport/`), never named by a target fi
 ### Alpha row reconciliation (the run's scope)
 
 The workload is the frozen reference scenario, implemented by `FEAT-131`/`FEAT-132` in the
-OCaml namespace; the TypeScript namespace is not in the production profile (DEC-026 §2).
+OCaml namespace. The production profile also includes TypeScript (ADR 0009), so the row
+drives the OCaml charge path and the TypeScript `order_svc`/`fulfillment_worker` order path;
+both transcripts are B1 evidence.
 The harness binds the scenario through `SVC_UNIT`/`WORKER_UNIT` (with their directories
 `SVC_DIR`/`WORKER_DIR`), `APP_NS`/`WORKER_NS`, `APP_SERVICE`, `APP_PORT` and `SCENARIO`. The
 pre-campaign shape is the default (`charge_svc`/`notify_worker`, `charges`); the alpha binding
@@ -98,6 +100,14 @@ command's output.
    `script` (util-linux, used to confirm the inline installation offer on a fresh
    account); `docker` reachable from the
    shell that runs the app phase (`docker version` succeeds, or run under `sg docker -c`).
+   Build the two harness drivers from this checkout before the run:
+
+   ```sh
+   dune build \
+     internal/tooling/sol_qualification/bin/qualification_database_ca.exe \
+     internal/tooling/sol_qualification/bin/qualification_lifecycle.exe
+   ```
+
    `opam` + `dune` are needed only if the runner is built from source rather than taken from
    the release.
 3. The **released bundle** (`RELEASE-006`): `sol-<version>-linux-x86_64.tar.gz` extracted,
@@ -124,15 +134,15 @@ command's output.
    `aws-target.example.yml` with real values. It is untracked by design, so the record
    carries its contents or a hash plus its path. It declares `profile: production-single-region`,
    `cluster_issuer` (`letsencrypt-staging` by default; a promotion-eligible attempt
-   overrides it to `letsencrypt-production`), the five role ARNs, `kube_context`, the registry, `terraform_var_file` (the
+   overrides it to `letsencrypt-prod`), the five role ARNs, `kube_context`, the registry, `terraform_var_file` (the
    qualification tfvars the cluster and platform roots read; `sol deploy` takes no
    `--var-file`, and the harness refuses a target that names none rather than deploy the
    roots with their default variables). The attempt identity records `issuer=` and
    `claim=mechanism-only` (staging) or `claim=production` (promotion); a continuation
    preserves the recorded issuer/claim, and a different issuer is a new attempt.
    It also names `cluster_endpoint_cidr` (never
-   `0.0.0.0/0`), `node_failure_headroom_nodes`, `destroy_retention: none`, and the two
-   TypeScript units omitted. The alert fields are required by the profile preflight; they are
+   `0.0.0.0/0`), `node_failure_headroom_nodes`, `destroy_retention: none`, and includes the
+   two TypeScript units (`order_svc`, `fulfillment_worker`). The alert fields are required by the profile preflight; they are
    set to a real receiver only when pursuing G1–G3, and the run records G as blocked otherwise.
 9. Explicit operator authorization for the live run and the release
    version (§7.6).
@@ -252,7 +262,11 @@ a fresh session's shell never decides, and a stale same-named context can never 
 release at another cluster. Then capture both roots' state with `terraform state pull` into
 the bundle, run `sol destroy <target> --apply`, then the independent inventory. Evidence:
 `destroy-kubeconfig.txt` (the classification), `cloud-destroy.log`, the inventory files.
-**`verify`** runs the inventory alone. Rows: I3, I5, I7–I9, H6.
+**`verify`** runs the inventory alone. The inventory also reads the qualifier principal's EKS
+access-entry policy associations: the transport's normal narrow entry is expected, while any
+associated cluster-access policy is residue and an unreadable association is UNKNOWN. A
+transport window left broad by a killed run is therefore visible in the verdict rather than
+inferred from the cluster's presence. Rows: I3, I5, I7–I9, H6.
 
 ### Attempt identity, retries, and promotion eligibility
 
@@ -270,39 +284,54 @@ instead of surfacing a store-level conflict. Two paths remain:
   kubeconfigs and transcripts stay in the spent attempt. `verify` records the same eligibility
   in `promotion-eligibility.txt`; a resumed attempt is never promoted.
 
-Each phase appends `phase=<name> exit=<status>` to `phase-verdicts.txt`. `verify` writes
-`promotion_eligible=yes` only when the attempt is continuous **and** `prepare`, `cloud`, `app`
-and `destroy` all exited 0 in this attempt; otherwise it records `promotion_eligible=no` and
-`required_phases_ok=no`. A clean destroy after a failed app is therefore not a qualified
-sequence.
+Each phase appends `phase=<name> exit=<status>` to `phase-verdicts.txt`. `verify` delegates
+the transition decision to the typed `qualification_lifecycle` assessor (built from
+`internal/tooling/sol_qualification/lib/qual_lifecycle.ml`). It writes
+`promotion_eligible=yes` only when the attempt is continuous **and** there is exactly one
+verdict for each of `prepare`, `cloud`, `app` and `destroy`, all exited 0; otherwise it records
+`promotion_eligible=no`, `required_phases_ok=no` and the typed reason. A clean destroy after a
+failed app is therefore not a qualified sequence.
 
-The resume target, cluster and state key must match the source attempt, or it refuses.
+The resume target, cluster, state key, candidate revision and qualification row must match the
+source attempt, or it refuses. Missing or malformed source provenance refuses too; the source is
+validated before the resumed evidence directory is created, so a rejected resume leaves no attempt
+behind. A diagnostic continuation is never promotion-eligible; a promotion verdict still requires
+one continuous attempt.
 
 ### VERIF-021 — managed secret projection and the fenced grant (alpha E4, E6)
 
 This is a live cell of DEC-029's driver × runtime table, run inside the target so the
-substrate is shared. The CSI driver and the AWS provider are **not** Sol platform components
-(`docs/deployment/compatibility.md` records them as candidates); the run installs them out of
-band, as `VERIF-020` did for Vault, and records the chart and provider versions.
+substrate is shared. The cluster root now installs the `aws-secrets-store-csi-driver-provider`
+EKS add-on and Sol renders the per-unit `SecretProviderClass`; the live run verifies the
+mechanism the product now ships rather than installing a parallel one. Record the resolved
+add-on and provider versions.
 
 1. Reconcile the declared secret grant with `sol grants plan <target>` / `apply <target>`
-   (DEC-062, `FEAT-127`), so the unit has a real fenced identity.
-2. Create a `SecretProviderClass` with `provider: aws` for a Secrets Manager secret under the
-   environment's path, and confirm the provider authenticates as the **pod's** identity
-   (IRSA / EKS Pod Identity), never the node's.
+   (DEC-062, `FEAT-127`), so the unit has a real fenced identity. Seed the declared key with
+   `sol secret set` under the provisioner/operator identity before this step.
+2. Deploy one unit and inspect the rendered `SecretProviderClass`: `provider: aws`,
+   `usePodIdentity: "true"`, the target-scoped `objectName`, and no `secretObjects`. Confirm
+   the mounted file at `/var/run/sol/secrets/<KEY>` appears and that no Kubernetes Secret
+   carries the value; confirm the provider authenticates as the **pod's** EKS Pod Identity
+   association, never the node's.
 3. A granted unit reads the value; remove the unit's grant and confirm the read is
-   `AccessDenied` while a granted read still succeeds.
+   `AccessDenied` while a granted sibling still reads. Confirm a missing or deleted authority
+   fails the next deploy closed and is not regenerated.
 4. `enableSecretRotation` updates the mounted file within the stated bound; measure the
-   rotation-to-file-change delay. A new pod fails closed while the authority is unavailable;
-   a running pod keeps its last-known value.
-5. DEC-062 rule 6: run `aws iam simulate-principal-policy` against the unit's role for an
+   rotation-to-file-change delay, and record whether an application that re-reads through
+   `Sol_runtime.secret` observes it while a startup-cached process does not.
+5. Replace the namespace, then the cluster, and confirm redeploy repairs from the same
+   provider authority. Intentional teardown must independently list the provider store and
+   establish absence; a pending-deletion timestamp is not absence.
+6. DEC-062 rule 6: run `aws iam simulate-principal-policy` against the unit's role for an
    allowed and a denied action, including a permissions boundary, and compare with a real
    call. Record on `DEC-062` whether the simulation reflects boundaries, resource policies
    and SCPs; if it does not, the deploy-time verification (`FEAT-128`) needs a mechanism that
    does.
 
-Evidence: the exact commands and outputs, the provider/CSI versions, the measured delay, and
-the DEC-029 cell verdicts.
+Evidence: the exact commands and outputs, the resolved add-on/provider versions, the rendered
+SPC, the mounted paths, the measured delay, the denial observations, the replacement/recovery
+observations and the DEC-029 cell verdicts. No step here is claimed by the offline suite.
 
 ### VERIF-022 — projected ServiceAccount tokens (alpha E5) — blocked on implementation
 
@@ -390,7 +419,6 @@ checkout build: the artifact a user installs is the thing under qualification (J
 
 - The delivered-and-acknowledged alert (AWS matrix G1–G3) without a real receiver and an owner.
 - Alpha E5 (`VERIF-022`) until `FEAT-134` lands, and the DEC-063 mechanism on `gcp`/`byo`.
-- The TypeScript production profile (DEC-026 §2), GCP, `byo`, `self_hosted_durable` /
-  `external` observability, zone-failure tolerance, multi-team RBAC, admission policy,
-  federation, and signing/SBOM (the matrix's section J).
+- GCP, `byo`, `self_hosted_durable` / `external` observability, zone-failure tolerance,
+  multi-team RBAC, admission policy, federation, and signing/SBOM (the matrix's section J).
 - Any row it does not reach: those stay `NOT RUN` with the reason, never promoted.

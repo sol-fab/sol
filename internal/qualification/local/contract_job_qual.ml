@@ -46,6 +46,7 @@ let () =
          ~ctx
          ~kafka:(Sol_cli_resource_binding.Local_kafka "events")
          ~secret_name:None
+         ~consumer:false
          ~namespace
          ~image
          ~projection

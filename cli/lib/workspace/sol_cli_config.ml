@@ -1,3 +1,8 @@
+type execution =
+  | Kubernetes
+  | Serverless
+  | Mixed
+
 type target =
   { name : string
   ; env : string
@@ -12,6 +17,13 @@ type target =
   ; kubeconfig : string option
   ; terraform_var_file : string option
   ; observability_backend : string option
+  ; observability_logs_url : string option
+  ; observability_logs_username : string option
+  ; observability_logs_password_env : string option
+  ; observability_metrics_url : string option
+  ; observability_metrics_username : string option
+  ; observability_metrics_password_env : string option
+  ; observability_traces_url : string option
   ; destroy_retention : string option
   ; alert_receiver_type : string option
   ; alert_receiver_url : string option
@@ -103,6 +115,13 @@ let target_empty =
   ; kubeconfig = None
   ; terraform_var_file = None
   ; observability_backend = None
+  ; observability_logs_url = None
+  ; observability_logs_username = None
+  ; observability_logs_password_env = None
+  ; observability_metrics_url = None
+  ; observability_metrics_username = None
+  ; observability_metrics_password_env = None
+  ; observability_traces_url = None
   ; destroy_retention = None
   ; alert_receiver_type = None
   ; alert_receiver_url = None
@@ -186,6 +205,7 @@ let service_empty name =
 ;;
 
 type target_field =
+  | Target_execution
   | Target_registry
   | Target_base_domain
   | Target_cluster_issuer
@@ -195,6 +215,13 @@ type target_field =
   | Target_kubeconfig
   | Target_terraform_var_file
   | Target_observability_backend
+  | Target_observability_logs_url
+  | Target_observability_logs_username
+  | Target_observability_logs_password_env
+  | Target_observability_metrics_url
+  | Target_observability_metrics_username
+  | Target_observability_metrics_password_env
+  | Target_observability_traces_url
   | Target_destroy_retention
   | Target_alert_receiver_type
   | Target_alert_receiver_url
@@ -216,6 +243,7 @@ type target_key =
 
 let target_key_of_string s =
   match s with
+  | "execution" -> Target_field Target_execution
   | "registry" -> Target_field Target_registry
   | "base_domain" -> Target_field Target_base_domain
   | "cluster_issuer" -> Target_field Target_cluster_issuer
@@ -225,6 +253,15 @@ let target_key_of_string s =
   | "kubeconfig" -> Target_field Target_kubeconfig
   | "terraform_var_file" -> Target_field Target_terraform_var_file
   | "observability_backend" -> Target_field Target_observability_backend
+  | "observability_logs_url" -> Target_field Target_observability_logs_url
+  | "observability_logs_username" -> Target_field Target_observability_logs_username
+  | "observability_logs_password_env" ->
+    Target_field Target_observability_logs_password_env
+  | "observability_metrics_url" -> Target_field Target_observability_metrics_url
+  | "observability_metrics_username" -> Target_field Target_observability_metrics_username
+  | "observability_metrics_password_env" ->
+    Target_field Target_observability_metrics_password_env
+  | "observability_traces_url" -> Target_field Target_observability_traces_url
   | "destroy_retention" -> Target_field Target_destroy_retention
   | "alert_receiver_type" -> Target_field Target_alert_receiver_type
   | "alert_receiver_url" -> Target_field Target_alert_receiver_url
@@ -247,6 +284,7 @@ let target_key_of_string s =
 ;;
 
 let target_field_name = function
+  | Target_execution -> "execution"
   | Target_registry -> "registry"
   | Target_base_domain -> "base_domain"
   | Target_cluster_issuer -> "cluster_issuer"
@@ -256,6 +294,13 @@ let target_field_name = function
   | Target_kubeconfig -> "kubeconfig"
   | Target_terraform_var_file -> "terraform_var_file"
   | Target_observability_backend -> "observability_backend"
+  | Target_observability_logs_url -> "observability_logs_url"
+  | Target_observability_logs_username -> "observability_logs_username"
+  | Target_observability_logs_password_env -> "observability_logs_password_env"
+  | Target_observability_metrics_url -> "observability_metrics_url"
+  | Target_observability_metrics_username -> "observability_metrics_username"
+  | Target_observability_metrics_password_env -> "observability_metrics_password_env"
+  | Target_observability_traces_url -> "observability_traces_url"
   | Target_destroy_retention -> "destroy_retention"
   | Target_alert_receiver_type -> "alert_receiver_type"
   | Target_alert_receiver_url -> "alert_receiver_url"
@@ -506,6 +551,21 @@ let decode_layer ~path ~context ~top_level (fields : (string * Yaml.yaml) list) 
   in
   let set_field (current : target) field s =
     match field with
+    | Target_execution ->
+      (match String.lowercase_ascii s with
+       | "kubernetes" | "serverless" | "mixed" ->
+         let provider_fields =
+           current.provider_fields
+           |> List.filter (fun (provider, _) -> provider <> "sol")
+           |> fun fields -> fields @ [ "sol", [ "execution", String.lowercase_ascii s ] ]
+         in
+         Ok { current with provider_fields }
+       | other ->
+         Error
+           (error
+              (Printf.sprintf
+                 "execution %S is not one of kubernetes, serverless, mixed"
+                 other)))
     | Target_registry -> Ok { current with registry = Some s }
     | Target_base_domain -> Ok { current with base_domain = Some s }
     | Target_cluster_issuer -> Ok { current with cluster_issuer = Some s }
@@ -515,6 +575,19 @@ let decode_layer ~path ~context ~top_level (fields : (string * Yaml.yaml) list) 
     | Target_kubeconfig -> Ok { current with kubeconfig = Some s }
     | Target_terraform_var_file -> Ok { current with terraform_var_file = Some s }
     | Target_observability_backend -> Ok { current with observability_backend = Some s }
+    | Target_observability_logs_url -> Ok { current with observability_logs_url = Some s }
+    | Target_observability_logs_username ->
+      Ok { current with observability_logs_username = Some s }
+    | Target_observability_logs_password_env ->
+      Ok { current with observability_logs_password_env = Some s }
+    | Target_observability_metrics_url ->
+      Ok { current with observability_metrics_url = Some s }
+    | Target_observability_metrics_username ->
+      Ok { current with observability_metrics_username = Some s }
+    | Target_observability_metrics_password_env ->
+      Ok { current with observability_metrics_password_env = Some s }
+    | Target_observability_traces_url ->
+      Ok { current with observability_traces_url = Some s }
     | Target_destroy_retention -> Ok { current with destroy_retention = Some s }
     | Target_alert_receiver_type -> Ok { current with alert_receiver_type = Some s }
     | Target_alert_receiver_url -> Ok { current with alert_receiver_url = Some s }
@@ -680,12 +753,10 @@ let decode_layer ~path ~context ~top_level (fields : (string * Yaml.yaml) list) 
       match store, keys, credentials with
       | None, _, _ ->
         refuse (Printf.sprintf "%s: an external binding requires store" what)
-      | Some _, [], [] ->
+      | Some _, [], [] when connection = [] ->
         refuse
           (Printf.sprintf
-             "%s: an external binding requires keys or credentials — a remote path per \
-              sensitive contract key, or per credential class for a contract that has \
-              classes"
+             "%s: an external binding requires keys or credentials, or a connection"
              what)
       | Some _, _, _ -> Ok ()
     in
@@ -955,6 +1026,20 @@ let provider_field (target : target) key =
   |> List.assoc_opt key
 ;;
 
+let execution_of_target (target : target) =
+  match
+    List.assoc_opt "sol" target.provider_fields
+    |> Option.value ~default:[]
+    |> List.assoc_opt "execution"
+  with
+  | Some value ->
+    (match String.lowercase_ascii value with
+     | "serverless" -> Serverless
+     | "mixed" -> Mixed
+     | _ -> Kubernetes)
+  | None -> Kubernetes
+;;
+
 let secret_authority (target : target) ~unit_address ~key =
   match List.assoc_opt unit_address target.secret_authorities with
   | None -> None
@@ -977,6 +1062,19 @@ let merge_target a b =
   ; kubeconfig = prefer a.kubeconfig b.kubeconfig
   ; terraform_var_file = prefer a.terraform_var_file b.terraform_var_file
   ; observability_backend = prefer a.observability_backend b.observability_backend
+  ; observability_logs_url = prefer a.observability_logs_url b.observability_logs_url
+  ; observability_logs_username =
+      prefer a.observability_logs_username b.observability_logs_username
+  ; observability_logs_password_env =
+      prefer a.observability_logs_password_env b.observability_logs_password_env
+  ; observability_metrics_url =
+      prefer a.observability_metrics_url b.observability_metrics_url
+  ; observability_metrics_username =
+      prefer a.observability_metrics_username b.observability_metrics_username
+  ; observability_metrics_password_env =
+      prefer a.observability_metrics_password_env b.observability_metrics_password_env
+  ; observability_traces_url =
+      prefer a.observability_traces_url b.observability_traces_url
   ; destroy_retention = prefer a.destroy_retention b.destroy_retention
   ; alert_receiver_type = prefer a.alert_receiver_type b.alert_receiver_type
   ; alert_receiver_url = prefer a.alert_receiver_url b.alert_receiver_url
@@ -1094,6 +1192,13 @@ let target_of_path s =
           ; kubeconfig = None
           ; terraform_var_file = None
           ; observability_backend = None
+          ; observability_logs_url = None
+          ; observability_logs_username = None
+          ; observability_logs_password_env = None
+          ; observability_metrics_url = None
+          ; observability_metrics_username = None
+          ; observability_metrics_password_env = None
+          ; observability_traces_url = None
           ; destroy_retention = None
           ; alert_receiver_type = None
           ; alert_receiver_url = None
@@ -1289,6 +1394,13 @@ let layer_keys (l : layer) =
         ; opt "kubeconfig" t.kubeconfig
         ; opt "terraform_var_file" t.terraform_var_file
         ; opt "observability_backend" t.observability_backend
+        ; opt "observability_logs_url" t.observability_logs_url
+        ; opt "observability_logs_username" t.observability_logs_username
+        ; opt "observability_logs_password_env" t.observability_logs_password_env
+        ; opt "observability_metrics_url" t.observability_metrics_url
+        ; opt "observability_metrics_username" t.observability_metrics_username
+        ; opt "observability_metrics_password_env" t.observability_metrics_password_env
+        ; opt "observability_traces_url" t.observability_traces_url
         ; opt "destroy_retention" t.destroy_retention
         ; opt "alert_receiver_type" t.alert_receiver_type
         ; opt "alert_receiver_url" t.alert_receiver_url

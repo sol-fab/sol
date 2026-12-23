@@ -25,6 +25,20 @@ type run_error =
 
 val run_error_to_string : run_error -> string
 
+(** Insert one already-encoded payload into the durable queue. This is the
+    transport-level insert used by clients that carry an encoded envelope (for
+    example the task contract); it validates the same workspace and kind rules
+    as {!Make.enqueue}. *)
+val enqueue_raw
+  :  Pg_db.tx
+  -> workspace:string
+  -> kind:string
+  -> payload:string
+  -> ?run_at:float
+  -> ?dedupe_key:string
+  -> unit
+  -> (unit, Pg_error.t) result
+
 module Make (J : JOB) : sig
   val enqueue
     :  Pg_db.tx
@@ -52,10 +66,27 @@ module Make (J : JOB) : sig
     -> (unit, run_error) result
 end
 
+type backlog_row =
+  { kind : string
+  ; due : int64
+  ; leased : int64
+  ; scheduled : int64
+  ; failed : int64
+  ; oldest_due_s : float
+  }
+
 module For_testing : sig
   val backoff_s : rng:Random.State.t -> retry_policy -> attempt:int -> float
   val validate_retry_policy : retry_policy -> (unit, run_error) result
   val validate_timing : poll_interval_s:float -> lease_s:float -> (unit, run_error) result
   val validate_kinds : string list -> (unit, run_error) result
   val validate_workspace : string -> (unit, run_error) result
+end
+
+module Backlog_for_testing : sig
+  val snapshot
+    :  Pg_db.pool
+    -> workspace:string
+    -> kinds:string list
+    -> (backlog_row list, Pg_error.t) result
 end

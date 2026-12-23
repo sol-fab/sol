@@ -15,6 +15,13 @@ let target ?(fields = []) provider =
   ; kubeconfig = None
   ; terraform_var_file = None
   ; observability_backend = None
+  ; observability_logs_url = None
+  ; observability_logs_username = None
+  ; observability_logs_password_env = None
+  ; observability_metrics_url = None
+  ; observability_metrics_username = None
+  ; observability_metrics_password_env = None
+  ; observability_traces_url = None
   ; destroy_retention = None
   ; alert_receiver_type = None
   ; alert_receiver_url = None
@@ -31,25 +38,38 @@ let target ?(fields = []) provider =
   }
 ;;
 
-let workload ?(unit = "payments-api") ?(namespace = "payments") secrets =
-  { Sol_cli_provider_capabilities.unit; namespace; secrets }
+let workload
+      ?(unit = "payments-api")
+      ?(namespace = "payments")
+      ?(external_grants = [])
+      ?identity
+      secrets
+  =
+  { Sol_cli_provider_capabilities.unit; namespace; secrets; external_grants; identity }
 ;;
 
-let aws_run ~decision argv =
+let aws_run
+      ?(boundary = "arn:aws:iam::123456789012:policy/sol-dev-workload-boundary")
+      ?(boundary_document = {|{"Version":"2012-10-17","Statement":[]}|})
+      ~decision
+      argv
+  =
   if List.mem "get-caller-identity" argv
   then Ok "123456789012\n"
+  else if List.mem "get-role" argv
+  then Ok (boundary ^ "\n")
+  else if List.mem "get-policy" argv
+  then Ok "v1\n"
+  else if List.mem "get-policy-version" argv
+  then Ok (boundary_document ^ "\n")
   else if List.mem "simulate-principal-policy" argv
   then Ok (Printf.sprintf {|["%s"]|} decision)
   else Error ("unexpected aws command: " ^ String.concat " " argv)
 ;;
 
-let gcp_run ~members argv =
+let gcp_run ?(role = "roles/secretmanager.secretAccessor") ~members argv =
   if List.mem "get-iam-policy" argv
-  then
-    Ok
-      (Printf.sprintf
-         {|{"bindings":[{"role":"roles/secretmanager.secretAccessor","members":[%s]}]}|}
-         members)
+  then Ok (Printf.sprintf {|{"bindings":[{"role":"%s","members":[%s]}]}|} role members)
   else Error ("unexpected gcloud command: " ^ String.concat " " argv)
 ;;
 
@@ -59,6 +79,22 @@ let test_aws_effective_grant_passes () =
       ~run:(aws_run ~decision:"allowed")
       (target Sol_cli_provider.Aws)
       [ workload [ "stripe" ] ]
+  with
+  | Ok () -> ()
+  | Error message -> Windtrap.fail message
+;;
+
+let test_aws_serverless_identity_grant_passes () =
+  match
+    Sol_cli_provider_capabilities.aws_effective_access
+      ~run:(aws_run ~decision:"allowed")
+      (target Sol_cli_provider.Aws)
+      [ workload
+          ~identity:
+            "arn:aws:iam::123456789012:role/sol/extqual-1/sol-extqual-1-extqual_fn"
+          ~external_grants:[ "object.read", "arn:aws:s3:::uploads/*" ]
+          []
+      ]
   with
   | Ok () -> ()
   | Error message -> Windtrap.fail message
@@ -127,6 +163,19 @@ let test_gcp_effective_grant_passes () =
       ~run:(gcp_run ~members:member)
       target
       [ workload [ "stripe" ] ]
+  with
+  | Ok () -> ()
+  | Error message -> Windtrap.fail message
+;;
+
+let test_gcp_external_bucket_read_passes () =
+  let target = target ~fields:[ "project_id", "my-project" ] Sol_cli_provider.Gcp in
+  let member = {|"serviceAccount:my-project.svc.id.goog[payments/payments-api]"|} in
+  match
+    Sol_cli_provider_capabilities.gcp_effective_access
+      ~run:(gcp_run ~role:"roles/storage.objectViewer" ~members:member)
+      target
+      [ workload ~external_grants:[ "object.read", "gcs_bucket:uploads" ] [] ]
   with
   | Ok () -> ()
   | Error message -> Windtrap.fail message
@@ -268,4 +317,244 @@ let%test "verify: declared grants are grouped by unit for observation" =
 
 let%test "verify: the observation path never mutates IAM" =
   test_observation_is_read_only ()
+;;
+
+let test_aws_external_grant_passes () =
+  match
+    Sol_cli_provider_capabilities.aws_effective_access
+      ~run:(aws_run ~decision:"allowed")
+      (target Sol_cli_provider.Aws)
+      [ workload
+          ~external_grants:[ "message.publish", "arn:aws:sqs:us-east-1:123:jobs" ]
+          []
+      ]
+  with
+  | Ok () -> ()
+  | Error message -> Windtrap.fail message
+;;
+
+let test_aws_external_grant_denied_fails_closed () =
+  match
+    Sol_cli_provider_capabilities.aws_effective_access
+      ~run:(aws_run ~decision:"implicitDeny")
+      (target Sol_cli_provider.Aws)
+      [ workload ~external_grants:[ "object.read", "arn:aws:s3:::uploads/*" ] [] ]
+  with
+  | Ok () -> Windtrap.fail "a denied external capability passed verification"
+  | Error message ->
+    check_bool
+      "external capability is named"
+      true
+      (Sol_cli_string.contains ~needle:"object.read" message)
+;;
+
+let%test "AWS external grant passes" = test_aws_external_grant_passes ()
+
+let%test "AWS external grant denial fails closed" =
+  test_aws_external_grant_denied_fails_closed ()
+;;
+
+let test_aws_missing_boundary_fails_closed () =
+  match
+    Sol_cli_provider_capabilities.aws_effective_access
+      ~run:(aws_run ~boundary:"" ~decision:"allowed")
+      (target Sol_cli_provider.Aws)
+      [ workload [ "stripe" ] ]
+  with
+  | Ok () -> Windtrap.fail "a role without a permissions boundary passed verification"
+  | Error message ->
+    check_bool
+      "missing boundary is reported"
+      true
+      (Sol_cli_string.contains ~needle:"no permissions boundary" message)
+;;
+
+let test_aws_unexpected_boundary_fails_closed () =
+  match
+    Sol_cli_provider_capabilities.aws_effective_access
+      ~run:
+        (aws_run
+           ~boundary:"arn:aws:iam::123456789012:policy/unrelated-boundary"
+           ~decision:"allowed")
+      (target Sol_cli_provider.Aws)
+      [ workload [ "stripe" ] ]
+  with
+  | Ok () -> Windtrap.fail "an unexpected permissions boundary passed verification"
+  | Error message ->
+    check_bool
+      "unexpected boundary is reported"
+      true
+      (Sol_cli_string.contains ~needle:"unexpected permissions boundary" message)
+;;
+
+let test_aws_boundary_document_is_included () =
+  let saw_boundary = ref false in
+  let run argv =
+    if List.mem "simulate-principal-policy" argv
+    then (
+      if List.mem "--permissions-boundary-policy-input-list" argv
+      then saw_boundary := true;
+      Ok {|["allowed"]|})
+    else aws_run ~decision:"allowed" argv
+  in
+  match
+    Sol_cli_provider_capabilities.aws_effective_access
+      ~run
+      (target Sol_cli_provider.Aws)
+      [ workload [ "stripe" ] ]
+  with
+  | Error message -> Windtrap.fail message
+  | Ok () -> check_bool "simulation includes the boundary document" true !saw_boundary
+;;
+
+let%test "AWS missing permissions boundary fails closed" =
+  test_aws_missing_boundary_fails_closed ()
+;;
+
+let%test "AWS unexpected permissions boundary fails closed" =
+  test_aws_unexpected_boundary_fails_closed ()
+;;
+
+let%test "AWS simulation includes the boundary document" =
+  test_aws_boundary_document_is_included ()
+;;
+
+let test_gcp_external_bucket_read_wrong_member_refuses () =
+  let target = target ~fields:[ "project_id", "my-project" ] Sol_cli_provider.Gcp in
+  match
+    Sol_cli_provider_capabilities.gcp_effective_access
+      ~run:
+        (gcp_run
+           ~role:"roles/storage.objectViewer"
+           ~members:{|"serviceAccount:someone-else"|})
+      target
+      [ workload ~external_grants:[ "object.read", "gcs_bucket:uploads" ] [] ]
+  with
+  | Ok () -> Windtrap.fail "an ineffective GCP external grant passed verification"
+  | Error message ->
+    check_bool
+      "names the GCP external grant"
+      true
+      (Sol_cli_string.contains ~needle:"object.read" message)
+;;
+
+let test_gcp_serverless_identity_is_used () =
+  let target = target ~fields:[ "project_id", "my-project" ] Sol_cli_provider.Gcp in
+  let member = {|"serviceAccount:runtime@p.example.iam.gserviceaccount.com"|} in
+  match
+    Sol_cli_provider_capabilities.gcp_effective_access
+      ~run:(gcp_run ~role:"roles/storage.objectViewer" ~members:member)
+      target
+      [ workload
+          ~identity:"runtime@p.example.iam.gserviceaccount.com"
+          ~external_grants:[ "object.read", "gcs_bucket:uploads" ]
+          []
+      ]
+  with
+  | Ok () -> ()
+  | Error message -> Windtrap.fail message
+;;
+
+let%test "verify: GCP external bucket read passes" =
+  test_gcp_external_bucket_read_passes ()
+;;
+
+let%test "verify: GCP external bucket read with wrong member fails" =
+  test_gcp_external_bucket_read_wrong_member_refuses ()
+;;
+
+let%test "verify: GCP serverless service-account identity is used" =
+  test_gcp_serverless_identity_is_used ()
+;;
+
+let%test "verify: AWS serverless runtime role is accepted" =
+  test_aws_serverless_identity_grant_passes ()
+;;
+
+(* Isolation: the authorization verifier must observe the exact provider resource each
+   unit is granted. Two units that declare the same key receive different ARNs, and a
+   simulator decision for one says nothing about the other. *)
+let%test "verify: two units with the same key observe different AWS secret ARNs" =
+  let arns = ref [] in
+  let run argv =
+    (match
+       List.find_opt
+         (fun (index, arg) ->
+            String.equal arg "--resource-arns" && index + 1 < List.length argv)
+         (List.mapi (fun index arg -> index, arg) argv)
+     with
+     | Some (index, _) ->
+       (match List.nth_opt argv (index + 1) with
+        | Some arn -> arns := arn :: !arns
+        | None -> ())
+     | None -> ());
+    aws_run ~decision:"allowed" argv
+  in
+  let grants =
+    [ workload ~unit:"payments-api" [ "units/payments/payments-api/API_KEY" ]
+    ; workload ~unit:"checkout-api" [ "units/checkout/checkout-api/API_KEY" ]
+    ]
+  in
+  (match
+     Sol_cli_provider_capabilities.aws_effective_access
+       ~run
+       (target Sol_cli_provider.Aws)
+       grants
+   with
+   | Error message -> Windtrap.fail message
+   | Ok () -> ());
+  let arns = List.sort String.compare !arns in
+  Windtrap.equal
+    (Windtrap.list Windtrap.string)
+    ~msg:"each unit reads only its own unit-qualified authority"
+    [ "arn:aws:secretsmanager:us-east-1:123456789012:secret:sol/dev/dev-aws-us-east-1/units/checkout/checkout-api/API_KEY"
+    ; "arn:aws:secretsmanager:us-east-1:123456789012:secret:sol/dev/dev-aws-us-east-1/units/payments/payments-api/API_KEY"
+    ]
+    arns
+;;
+
+let%test "verify: a GCP unit gets the member for its own secret only" =
+  let target = target ~fields:[ "project_id", "my-project" ] Sol_cli_provider.Gcp in
+  let seen = ref [] in
+  let run argv =
+    if List.mem "get-iam-policy" argv
+    then (
+      let secret =
+        match List.nth_opt argv 3 with
+        | Some secret -> secret
+        | None -> ""
+      in
+      seen := secret :: !seen;
+      let member =
+        if Sol_cli_string.contains ~needle:"payments" secret
+        then {|"serviceAccount:my-project.svc.id.goog[payments/payments-api]"|}
+        else {|"serviceAccount:my-project.svc.id.goog[checkout/checkout-api]"|}
+      in
+      Ok
+        (Printf.sprintf
+           {|{"bindings":[{"role":"roles/secretmanager.secretAccessor","members":[%s]}]}|}
+           member))
+    else Error ("unexpected gcloud command: " ^ String.concat " " argv)
+  in
+  let grants =
+    [ workload
+        ~unit:"payments-api"
+        ~namespace:"payments"
+        [ "units/payments/payments-api/API_KEY" ]
+    ; workload
+        ~unit:"checkout-api"
+        ~namespace:"checkout"
+        [ "units/checkout/checkout-api/API_KEY" ]
+    ]
+  in
+  (match Sol_cli_provider_capabilities.gcp_effective_access ~run target grants with
+   | Error message -> Windtrap.fail message
+   | Ok () -> ());
+  Windtrap.equal
+    (Windtrap.list Windtrap.string)
+    ~msg:"the verifier reads each unit's own secret id"
+    [ "sol-dev-dev-aws-us-east-1-units-checkout-checkout-api-API_KEY"
+    ; "sol-dev-dev-aws-us-east-1-units-payments-payments-api-API_KEY"
+    ]
+    (List.sort String.compare !seen)
 ;;

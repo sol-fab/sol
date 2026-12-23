@@ -118,6 +118,27 @@ data "aws_iam_policy_document" "provisioner" {
     ]
     resources = ["*"]
   }
+  # The provisioning identity can create EKS access entries for the bounded roles the
+  # cluster root declares, but it must not be able to grant itself the cluster-admin access
+  # policy. `aws:PrincipalArn` is the caller's own ARN; EKS evaluates it against the
+  # `principalArn` being admitted.
+  statement {
+    sid    = "NoSelfClusterAdmin"
+    effect = "Deny"
+    actions = [
+      "eks:CreateAccessEntry",
+      "eks:UpdateAccessEntry",
+      "eks:AssociateAccessPolicy",
+      "eks:DisassociateAccessPolicy",
+    ]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "eks:principalArn"
+      values   = ["$${aws:PrincipalArn}"]
+    }
+  }
+
   statement {
     sid    = "ManageNativeKafkaAuthority"
     effect = "Allow"
@@ -133,6 +154,32 @@ data "aws_iam_policy_document" "provisioner" {
     # This installation's provisioner manages its native target authorities. The
     # per-secret resource policy grants the deploy role read access to one target.
     resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:sol-kafka-*"]
+  }
+
+  statement {
+    sid    = "ManageApplicationSecretAuthority"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:CreateSecret", "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret",
+      "secretsmanager:ListSecretVersionIds", "secretsmanager:UpdateSecretVersionStage",
+      "secretsmanager:TagResource", "secretsmanager:UntagResource",
+    ]
+    # `sol secret set` (the operator/provisioner identity) is the writer; workloads
+    # never receive these actions. Each environment's authorities live under its own
+    # path, and the per-unit workload policy narrows further.
+    resources = [
+      "arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:sol/*/units/*",
+      "arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:sol/*/databases/*",
+    ]
+  }
+
+  statement {
+    sid       = "ListApplicationSecretAuthority"
+    effect    = "Allow"
+    actions   = ["secretsmanager:ListSecrets"]
+    resources = ["*"]
   }
 
 }
@@ -166,6 +213,30 @@ data "aws_iam_policy_document" "deploy" {
     effect    = "Allow"
     actions   = ["eks:DescribeCluster", "eks:ListClusters"]
     resources = ["*"]
+  }
+
+  statement {
+    sid    = "ReadApplicationSecretAuthority"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:ListSecretVersionIds",
+    ]
+    # The deploy verifies that the authority exists and has a current version, and reads
+    # the target's database authority to make a deploy a repair rather than a rotation.
+    # It does not create or write application authorities; `sol secret set` does.
+    resources = [
+      "arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:sol/*/units/*",
+      "arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:sol/*/databases/*",
+    ]
+  }
+
+  statement {
+    sid       = "WriteDatabasePasswordAuthority"
+    effect    = "Allow"
+    actions   = ["secretsmanager:PutSecretValue"]
+    resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:sol/*/databases/*"]
   }
 
   statement {
@@ -249,9 +320,23 @@ data "aws_iam_policy_document" "publisher" {
 
 data "aws_iam_policy_document" "operator" {
   statement {
-    sid       = "ReadClusterAndState"
+    sid       = "ListClusters"
     effect    = "Allow"
-    actions   = ["eks:DescribeCluster", "eks:ListClusters", "s3:GetObject", "s3:ListBucket"]
+    actions   = ["eks:ListClusters"]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "DescribeThisAccountsClusters"
+    effect    = "Allow"
+    actions   = ["eks:DescribeCluster"]
+    resources = ["arn:aws:eks:${var.region}:${data.aws_caller_identity.current.account_id}:cluster/*"]
+  }
+
+  statement {
+    sid       = "ReadThisInstallationsState"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:ListBucket"]
+    resources = ["arn:aws:s3:::${var.state_bucket}", "arn:aws:s3:::${var.state_bucket}/*"]
   }
 }

@@ -305,7 +305,7 @@ let rows3_to_json rows =
 ;;
 
 let workload_to_json (w : workload) : Yojson.Safe.t =
-  `Assoc
+  let fields =
     [ "domain", `String w.domain
     ; "name", `String w.name
     ; "primitive", `String w.primitive
@@ -320,6 +320,14 @@ let workload_to_json (w : workload) : Yojson.Safe.t =
         | Some s -> `String s )
     ; "scheduled_concurrency", `String w.scheduled_concurrency
     ; "backoff_limit", `Int w.backoff_limit
+    ; ( "http_path"
+      , match w.http_path with
+        | None -> `Null
+        | Some p -> `String p )
+    ; ( "http_exposure"
+      , match w.http_exposure with
+        | None -> `Null
+        | Some e -> `String e )
     ; "replicas", `Int w.replicas
     ; "availability", `String w.availability
     ; "consumes_kafka", `Bool w.consumes_kafka
@@ -339,6 +347,13 @@ let workload_to_json (w : workload) : Yojson.Safe.t =
     ; "cluster_issuer", `String w.cluster_issuer
     ; "calls", rows_to_json w.calls
     ]
+  in
+  let fields =
+    match w.schedule_timezone with
+    | None -> fields
+    | Some timezone -> fields @ [ "schedule_timezone", `String timezone ]
+  in
+  `Assoc fields
 ;;
 
 let owned_object_to_json (o : Sol_cli_release_id.owned_object) : Yojson.Safe.t =
@@ -508,8 +523,11 @@ let workload_of_json (json : Yojson.Safe.t) : workload =
        | _ -> [])
   ; external_secret_refs = List.map row3 (rows "external_secret_refs" json)
   ; schedule = string_option "schedule" json
+  ; schedule_timezone = string_option "schedule_timezone" json
   ; scheduled_concurrency = str "scheduled_concurrency" json
   ; backoff_limit = int "backoff_limit" json
+  ; http_path = string_option "http_path" json
+  ; http_exposure = string_option "http_exposure" json
   ; replicas = int "replicas" json
   ; availability =
       (match Sol_cli_json.field [ "availability" ] json with

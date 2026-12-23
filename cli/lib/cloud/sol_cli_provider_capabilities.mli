@@ -30,6 +30,8 @@ type authorization_workload =
   { unit : string
   ; namespace : string
   ; secrets : string list
+  ; external_grants : (string * string) list
+  ; identity : string option
   }
 
 type t =
@@ -50,6 +52,10 @@ type t =
       -> (string list, string) result
   ; cluster_access_role_arn : Sol_cli_config.target -> (string option, string) result
   ; platform_storage : platform_storage
+  ; transition_permissions : Sol_cli_transition.permissions
+    (** Which authorization changes a serverless target's transition plan must
+        show. This is provider capability truth, not a planning-layer provider
+        branch. *)
   ; cluster_substrate :
       (outputs_json:string
        -> region:string
@@ -109,6 +115,17 @@ type t =
   ; authorization_destroy_trust_placeholder : string
   ; authorization_root_vars :
       Sol_cli_config.target -> ((string * string) list, string) result
+  ; authorization_target_root_vars :
+      Sol_cli_config.target
+      -> Sol_cli_grant.target_grant list
+      -> Sol_cli_grant.serverless_unit list
+      -> Sol_cli_grant.scheduler_unit list
+      -> ((string * string) list, string) result
+  ; authorization_serverless_output : string
+  ; authorization_scheduler_output : string
+  ; external_resource_auth : bool
+  ; serverless_supported : bool
+  ; authorization_supported : bool
   ; authorization_fence_addresses : string list
   ; authorization_reconciler :
       Sol_cli_config.target -> (authorization_reconciler, string) result

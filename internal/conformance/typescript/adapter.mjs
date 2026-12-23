@@ -40,7 +40,7 @@ const mode = process.argv[2];
 if (mode === "--probe-svc") {
   await probeSvc();
 } else if (mode === "--probe-fn") {
-  // TypeScript has no -fn runtime package in Sol yet.
+  // The W1 adapter does not implement a TypeScript -fn lifecycle probe.
   process.exit(1);
 } else {
   await main();
@@ -540,7 +540,7 @@ async function main() {
       const capability = fixture.data?.capability ?? "unknown";
       const detail =
         capability === "fn"
-          ? "TypeScript has no -fn runtime package in Sol yet"
+          ? "the published @sol-fab/fn package owns metrics/helpers, not handler emission; handler execution requires the generated function runtime and is not exercised in this core adapter"
           : "published @sol-fab/svc and @sol-fab/worker own metric names and helpers, not emission; the generated application templates' metric modules are loadable, but handler emission requires their Fastify/Kafka application runtime and is not executable in this core adapter; helper/definition probes do not establish emission";
       results.push({
         fixture_id: fixture.fixture_id,
@@ -562,7 +562,9 @@ async function main() {
           break;
         case "fn.exit_codes":
           checked = Promise.resolve(
-            fail("TypeScript has no -fn runtime package in Sol yet"),
+            fail(
+              "the W1 TypeScript adapter does not yet exercise the @sol-fab/fn exit-code lifecycle",
+            ),
           );
           break;
         case "kafka.wire_format.round_trip":

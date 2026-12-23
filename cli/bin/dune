@@ -14,6 +14,8 @@
   sol_cli
   pg-eio
   caqti-eio
+  sol_jobs
+  sol_task
   unix
   threads.posix
   eio_main
@@ -29,9 +31,15 @@
   cmd_contract
   cmd_local
   cmd_local_deploy
+  cmd_local_task
   cmd_plan
   cmd_deploy
   cmd_destroy
+  cmd_cloud_run
+  cmd_lambda
+  cmd_task
+  sol_cli_aws_task_cmd
+  sol_cli_gcp_task_cmd
   cmd_deploy_event
   cmd_migrate
   cmd_rollback

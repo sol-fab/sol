@@ -13,7 +13,7 @@ import {
 import { runJobs } from "@sol-fab/jobs";
 import { makeLokiPusher } from "@sol-fab/obs";
 import { runRelay } from "@sol-fab/outbox";
-import { runWorker } from "@sol-fab/worker";
+import { createWorkerHealth, runWorker } from "@sol-fab/worker";
 import {
   ORDER_FULFILLED,
   ORDER_PLACED,
@@ -52,6 +52,7 @@ const {
   outboxPending,
   outboxOldestPendingSeconds,
 } = makeWorkerMetrics();
+const health = createWorkerHealth();
 
 async function main() {
   const postgresUrl = requiredPostgresUrl();
@@ -88,10 +89,25 @@ async function main() {
 
   const consumer = kafka.consumer({ groupId: GROUP_ID });
   await consumer.connect();
-  await consumer.subscribe({ topic: TOPIC_NAME, fromBeginning: false });
+  // Match the OCaml worker: a new or expired consumer group must process the retained
+  // backlog rather than silently starting at the latest offset. Committed offsets still
+  // win; this only decides where a group with no offset begins.
+  await consumer.subscribe({ topic: TOPIC_NAME, fromBeginning: true });
 
   const metricsServer = createServer((req, res) => {
-    if (req.url === "/metrics") {
+    const path = req.url ?? "";
+    if (path === "/healthz") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok\n");
+      return;
+    }
+    const healthResponse = health.response(path);
+    if (healthResponse !== undefined) {
+      res.writeHead(healthResponse.status, { "content-type": "text/plain; charset=utf-8" });
+      res.end(healthResponse.body);
+      return;
+    }
+    if (path === "/metrics") {
       metricsRegister.metrics().then((body) => {
         res.writeHead(200, { "content-type": metricsRegister.contentType });
         res.end(body);
@@ -110,22 +126,11 @@ async function main() {
     log("error", "undecodable message, dead-lettered", { error: String(err) });
   };
 
-  await consumer.run({
-    eachMessage: wrapEachMessage({
-      decode: decodeOrderPlaced,
-      decodeErrorCounter: decodeErrorsTotal,
-      onDecodeError,
-      dlq: {
-        publisher: {
-          publish: async (record) => {
-            await producer.send({ topic: record.topic, messages: [record] });
-          },
-        },
-        groupId: GROUP_ID,
-        sourceTopic: TOPIC_NAME,
-      },
-      handler: ({ message, traceContext }) => handleOrder(message, traceContext, deps),
-    }),
+  consumer.on(consumer.events.GROUP_JOIN, () => {
+    health.onAssignment(1);
+  });
+  consumer.on(consumer.events.HEARTBEAT, () => {
+    health.onPoll();
   });
 
   const pushgatewayUrl = setting("PUSHGATEWAY_URL");
@@ -143,6 +148,7 @@ async function main() {
   const outboxRunning = watch(
     runRelay({
     pool: db.pool,
+    kinds: [FULFILLED_KIND],
     publish: async (publication) => {
       if (publication.kind !== FULFILLED_KIND) {
         throw new Error(
@@ -239,6 +245,25 @@ async function main() {
       return lifecycle.shutdown();
     },
   });
+
+  await consumer.run({
+    eachMessage: wrapEachMessage({
+      decode: decodeOrderPlaced,
+      decodeErrorCounter: decodeErrorsTotal,
+      onDecodeError,
+      dlq: {
+        publisher: {
+          publish: async (record) => {
+            await producer.send({ topic: record.topic, messages: [record] });
+          },
+        },
+        groupId: GROUP_ID,
+        sourceTopic: TOPIC_NAME,
+      },
+      handler: ({ message, traceContext }) => handleOrder(message, traceContext, deps),
+    }),
+  });
+
 }
 
 main().catch((err) => {

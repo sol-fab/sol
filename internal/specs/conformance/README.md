@@ -4,7 +4,7 @@ This directory holds the **normative behavioral contract** shared by Sol's
 application languages and the initial language-neutral fixtures that express
 it. The ownership boundary, the distinction between normative and diagnostic
 records, and the capability status vocabulary are defined in
-[ADR 0011](../../../docs/architecture/adr/0011-platform-policy-and-language-adapters.md).
+[ADR 0013](../../../docs/architecture/adr/0013-platform-policy-and-language-adapters.md).
 The sequencing is in
 [`../language-conformance-plan.md`](../language-conformance-plan.md).
 
@@ -243,5 +243,5 @@ The initial set deliberately does not include:
 4. A fixture may be added before an adapter exists; it becomes part of the
    contract the adapter must satisfy.
 
-The suite is the behavioral evidence for **Supported** status under ADR 0011.
+The suite is the behavioral evidence for **Supported** status under ADR 0013.
 It is not a replacement for production-profile qualification.

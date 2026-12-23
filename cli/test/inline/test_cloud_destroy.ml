@@ -20,6 +20,60 @@ let gcp_binding_inside_the_cluster =
   {|{"address":"kubernetes_cluster_role_binding.provisioner_bootstrap_admin","type":"kubernetes_cluster_role_binding","values":{"metadata":[{"name":"sol-provisioner-bootstrap"}]}}|}
 ;;
 
+let gcp_bucket_with_soft_delete =
+  {|{"address":"google_storage_bucket.loki","type":"google_storage_bucket","values":{"name":"loki","soft_delete_policy":[{"retention_duration_seconds":604800}]}}|}
+;;
+
+let test_gcp_prepare_blocks_applied_soft_delete () =
+  let state = inventory_of_show_json (show_json_resources gcp_bucket_with_soft_delete) in
+  let run_log = Sol_cli_run_log.create ~prefix:"test-gcp-retention" () in
+  match
+    Sol_cli_gcp_destruction.gcp_prepare_destroy_result
+      ~retention:Sol_cli_cloud_lifecycle.Retain_nothing
+      ~guarded:[]
+      run_log
+      ""
+      []
+      []
+      state
+  with
+  | Sol_cli_cloud_lifecycle.Preparation_failed
+      { policy = Sol_cli_cloud_lifecycle.Block_destroy; reason } ->
+    Windtrap.is_true
+      ~msg:"the block names the applied window"
+      (Sol_cli_string.contains ~needle:"604800" reason)
+  | Sol_cli_cloud_lifecycle.Preparation_failed _ ->
+    Windtrap.fail "the applied soft-delete window did not block destroy"
+  | _ -> Windtrap.fail "prepare did not block an applied soft-delete window"
+;;
+
+let test_gcp_applied_soft_delete_is_not_retention_none () =
+  let state = inventory_of_show_json (show_json_resources gcp_bucket_with_soft_delete) in
+  match
+    Sol_cli_gcp_destruction.observe_retention
+      ~retention:Sol_cli_cloud_lifecycle.Retain_nothing
+      ~pre_destroy:state
+  with
+  | Sol_cli_destroy_verification.Retention_unknown message ->
+    Windtrap.is_true
+      ~msg:"the observation names the applied window"
+      (Sol_cli_string.contains ~needle:"604800" message)
+  | Sol_cli_destroy_verification.Retention_not_required _ ->
+    Windtrap.fail "an applied soft-delete window was reported as retention none"
+  | _ -> Windtrap.fail "unexpected retention observation"
+;;
+
+let test_gcp_bucket_soft_delete_is_read_from_state () =
+  match inventory_of_show_json (show_json_resources gcp_bucket_with_soft_delete) with
+  | State_represented [ resource ] ->
+    Windtrap.equal
+      (Windtrap.option Windtrap.int)
+      ~msg:"the applied soft-delete window is carried for retention verification"
+      (Some 604800)
+      resource.soft_delete_retention_seconds
+  | _ -> Windtrap.fail "the bucket fixture was not represented"
+;;
+
 let gcp_postgres_outside_the_cluster =
   {|{"address":"google_sql_database_instance.postgres","type":"google_sql_database_instance","values":{"name":"sol-postgres","deletion_protection":true}}|}
 ;;
@@ -609,6 +663,31 @@ let test_no_reconciliation_is_claimed_when_there_is_none () =
        calls.reports)
 ;;
 
+let test_failed_release_does_not_prepare () =
+  let deps, calls =
+    fake_deps
+      ~state:(Ok (show_json_resources gcp_cluster))
+      ~release_workloads:(fun () ->
+        Sol_cli_workload_scope.Workloads_unestablished
+          { namespace = "pluto-payments"
+          ; kind = None
+          ; operation = "releasing"
+          ; reason = "recorded UID did not match"
+          })
+      ()
+  in
+  let outcome = execute ~deps in
+  (match outcome with
+   | Destroy_failed { failure = Release_unestablished _; _ } -> ()
+   | _ -> Windtrap.fail "an unreleased workload must stop destroy");
+  Windtrap.equal
+    Windtrap.int
+    ~msg:"the deletion guards were not lowered before the release failed"
+    0
+    (List.length calls.prepare);
+  Windtrap.equal Windtrap.int ~msg:"the substrate was not destroyed" 0 calls.substrate
+;;
+
 let test_half_built_state_is_destroyable () =
   let state = show_json_resources gcp_cluster in
   let deps, calls =
@@ -1054,6 +1133,45 @@ let test_an_unreadable_workload_listing_is_an_error () =
     (match Sol_cli_workload_scope.workloads_of_json "not json" ~workspace:"pluto" with
      | Error _ -> true
      | Ok _ -> false)
+;;
+
+let test_destroy_observes_declared_and_recorded_namespaces () =
+  let owned namespace name =
+    { Sol_cli_release_id.namespace; resource = "deployments"; name; uid = "uid-" ^ name }
+  in
+  Windtrap.equal
+    (Windtrap.list Windtrap.string)
+    ~msg:"a namespace recorded at apply remains in scope after its service leaves sol.yml"
+    [ "checkout"; "payments"; "payments-old" ]
+    (Sol_cli_workload_scope.release_namespaces
+       ~declared:[ "payments"; "checkout" ]
+       ~evidence:[ owned "payments-old" "legacy-svc"; owned "payments" "charge-svc" ])
+;;
+
+let test_destroy_uses_the_sanitized_workspace_label () =
+  let listing =
+    {|{"items":[
+        {"kind":"Deployment","metadata":{"name":"charge-svc"},
+         "spec":{"template":{"metadata":{"labels":{"workspace":"my-app"}}}}}
+      ]}|}
+  in
+  Windtrap.equal
+    (Windtrap.result (Windtrap.list Windtrap.string) Windtrap.string)
+    ~msg:"a raw directory name selects the sanitized workspace label"
+    (Ok [ "deployment/charge-svc" ])
+    (Sol_cli_workload_scope.workloads_of_json listing ~workspace:"My_App"
+     |> Result.map (List.map Sol_cli_workload_scope.workload_to_string));
+  let wait =
+    Sol_cli_workload_scope.wait_args
+      ~namespace:"payments"
+      ~workspace:"My_App"
+      ~timeout_seconds:30
+  in
+  Windtrap.equal
+    Windtrap.bool
+    ~msg:"the wait selector uses the same sanitized label"
+    true
+    (List.mem "workspace=my-app" wait)
 ;;
 
 let test_the_workload_selection_reads_the_pod_template () =
@@ -3267,6 +3385,22 @@ let%test "execute: the cluster contents are classified" =
   test_the_cluster_contents_are_classified ()
 ;;
 
+let%test "execute: failed release does not prepare" =
+  test_failed_release_does_not_prepare ()
+;;
+
+let%test "state: GCP prepare blocks applied soft delete" =
+  test_gcp_prepare_blocks_applied_soft_delete ()
+;;
+
+let%test "state: GCP applied soft delete is not retention none" =
+  test_gcp_applied_soft_delete_is_not_retention_none ()
+;;
+
+let%test "state: GCP bucket soft-delete window is represented" =
+  test_gcp_bucket_soft_delete_is_read_from_state ()
+;;
+
 let%test "execute: half-built state" = test_half_built_state_is_destroyable ()
 let%test "execute: partial outputs never refuse" = test_partial_outputs_never_refuse ()
 
@@ -3466,6 +3600,14 @@ let%test "verification: degradation preserved when verification fails" =
 
 let%test "verification: an unreadable workload listing is an error" =
   test_an_unreadable_workload_listing_is_an_error ()
+;;
+
+let%test "destruction: declared and recorded namespaces are both in scope" =
+  test_destroy_observes_declared_and_recorded_namespaces ()
+;;
+
+let%test "destruction: the workspace label is sanitized on read and wait" =
+  test_destroy_uses_the_sanitized_workspace_label ()
 ;;
 
 let%test "verification: the workload selection reads the pod template" =
@@ -3998,6 +4140,13 @@ let gcp_absence_target : Sol_cli_config.target =
   ; kubeconfig = None
   ; terraform_var_file = None
   ; observability_backend = None
+  ; observability_logs_url = None
+  ; observability_logs_username = None
+  ; observability_logs_password_env = None
+  ; observability_metrics_url = None
+  ; observability_metrics_username = None
+  ; observability_metrics_password_env = None
+  ; observability_traces_url = None
   ; destroy_retention = None
   ; alert_receiver_type = None
   ; alert_receiver_url = None

@@ -14,8 +14,9 @@ variable "environment" {
 }
 
 variable "reconciler_trust_principal" {
-  description = "Principal permitted to impersonate the reconciler service account: the gated CI authorization job's own identity, never the deploy identity."
+  description = "Principal permitted to impersonate the reconciler service account: the gated CI authorization job's own identity, never the deploy identity. Empty establishes only serverless runtime identities."
   type        = string
+  default     = ""
 }
 
 variable "grants" {
@@ -27,4 +28,30 @@ variable "grants" {
     namespace  = string
   }))
   default = []
+}
+
+variable "serverless_units" {
+  description = "Serverless units whose runtime identities and capability grants this target owns."
+  type = list(object({
+    unit = string
+    requirements = list(object({
+      capability = string
+      resource   = string
+    }))
+  }))
+  default = []
+}
+
+variable "scheduler_units" {
+  description = "Scheduled `_fn` units whose dedicated Cloud Scheduler service accounts this target owns."
+  type = list(object({
+    unit          = string
+    function_name = string
+  }))
+  default = []
+}
+
+variable "target_name" {
+  description = "Normalized Sol target identity; provider secret authorities are scoped to it so two targets in one environment cannot share a name."
+  type        = string
 }

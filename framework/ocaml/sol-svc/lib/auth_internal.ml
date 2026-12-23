@@ -155,7 +155,17 @@ let validate_unverified_jwt config headers =
 
 let jwks_refresh_mutex = Eio.Mutex.create ()
 
+(* Cloud Run's resolver does not support the service-name form "https"; an
+   explicit numeric port is the same TLS endpoint and avoids that lookup. *)
+let numeric_https_uri url =
+  let uri = Uri.of_string url in
+  match Uri.scheme uri, Uri.port uri with
+  | Some "https", None -> Uri.to_string (Uri.with_port uri (Some 443))
+  | _ -> url
+;;
+
 let fetch_jwks_over_https ~env url =
+  let url = numeric_https_uri url in
   match
     Https_eio.request
       ~net:env#net
@@ -228,6 +238,7 @@ let fetch_workload_jwks_over_https ~env issuer =
       else issuer
     in
     let discovery_url = issuer_base ^ "/.well-known/openid-configuration" in
+    let discovery_url = numeric_https_uri discovery_url in
     let* status, body =
       Https_eio.request
         ~net:env#net
@@ -251,11 +262,11 @@ let get_jwks ?(max_age_s = Auth_cache.ttl_s) ~fetch_jwks url =
     entry.Auth_cache.url = url
     && Unix.gettimeofday () -. entry.Auth_cache.fetched_at < max_age_s
   in
-  match Auth_cache.peek () with
+  match Auth_cache.peek url with
   | Some entry when usable entry -> Ok entry.Auth_cache.jwks
   | _ ->
     Eio.Mutex.use_ro jwks_refresh_mutex (fun () ->
-      match Auth_cache.peek (), Auth_cache.last_failure () with
+      match Auth_cache.peek url, Auth_cache.last_failure () with
       | Some entry, _ when usable entry -> Ok entry.Auth_cache.jwks
       | _, Some (u, at, msg)
         when u = url && Unix.gettimeofday () -. at < Auth_cache.failure_backoff_s ->

@@ -52,21 +52,21 @@ let reconcile_projection_events ~mode ~registry_url projection =
        reconcile_events ~net:env#net ~clock:env#clock ~registry_url ~mode events))
 ;;
 
-let report_reconciliation (messages, failures) =
-  List.iter (fun message -> Sol_cli_report.app "%s" message) messages;
+let report_reconciliation ?(echo = true) (messages, failures) =
+  if echo then List.iter (fun message -> Sol_cli_report.app "%s" message) messages;
   match failures with
   | [] -> Ok ()
   | failures -> Error (String.concat "\n" failures)
 ;;
 
-let report_projection ~registry_url ~mode projection =
+let report_projection ?(echo = true) ~registry_url ~mode projection =
   let* outcome = reconcile_projection_events ~mode ~registry_url projection in
-  report_reconciliation outcome
+  report_reconciliation ~echo outcome
 ;;
 
-let report ~workspace ~registry_url ~mode =
+let report ?(echo = true) ~workspace ~registry_url ~mode () =
   let* projection = Sol_cli_contract_projection.of_workspace ~root:workspace in
-  report_projection ~registry_url ~mode projection
+  report_projection ~echo ~registry_url ~mode projection
 ;;
 
 let print_declared_events events =
@@ -120,6 +120,7 @@ let kafka_secret_name (spec : Sol_cli_deployment_plan.service_spec) =
     (fun key ->
        match List.assoc_opt key spec.secret_sources with
        | Some (Sol_cli_manifest.Target_kafka { secret }) -> Some secret
+       | Some (Provider _) -> None
        | Some (External _) ->
          Some
            (Sol_cli_manifest.external_secret_name
@@ -135,63 +136,74 @@ let reconciliation_targets ~kafka services =
       Sol_cli_deployment_plan.namespace_to_string spec.namespace)
     |> List.sort_uniq String.compare
   in
-  let secret_for_namespace namespace =
+  let namespace_of (spec : Sol_cli_deployment_plan.service_spec) =
+    Sol_cli_deployment_plan.namespace_to_string spec.namespace
+  in
+  let consumers =
+    services
+    |> List.filter (fun (spec : Sol_cli_deployment_plan.service_spec) ->
+      spec.consumes_kafka)
+  in
+  let consumer_with_secret =
     services
     |> List.find_map (fun (spec : Sol_cli_deployment_plan.service_spec) ->
-      if
-        spec.consumes_kafka
-        && String.equal
-             (Sol_cli_deployment_plan.namespace_to_string spec.namespace)
-             namespace
-      then kafka_secret_name spec
+      if spec.consumes_kafka
+      then kafka_secret_name spec |> Option.map (fun secret -> namespace_of spec, secret)
       else None)
   in
-  match
-    Sol_cli_manifest.kafka_transport_of_config
-      (Sol_cli_resource_binding.kafka_config kafka)
-  with
-  | Sol_cli_manifest.Sasl_ssl ->
+  let first_consumer_namespace =
+    match consumers with
+    | [] -> None
+    | spec :: _ -> Some (namespace_of spec)
+  in
+  match namespaces with
+  | [] -> []
+  | first_namespace :: _ ->
     (match
-       List.find_map
-         (fun namespace ->
-            match secret_for_namespace namespace with
-            | Some secret -> Some (namespace, Some secret)
-            | None -> None)
-         namespaces
+       Sol_cli_manifest.kafka_transport_of_config
+         (Sol_cli_resource_binding.kafka_config kafka)
      with
-     | Some target -> [ target ]
-     | None ->
-       (match namespaces with
-        | namespace :: _ -> [ namespace, None ]
-        | [] -> []))
-  | Sol_cli_manifest.Plaintext ->
-    (match namespaces with
-     | namespace :: _ -> [ namespace, secret_for_namespace namespace ]
-     | [] -> [])
+     | Sol_cli_manifest.Plaintext -> [ first_namespace, None, consumers <> [] ]
+     | Sol_cli_manifest.Sasl_ssl ->
+       (match consumer_with_secret, first_consumer_namespace with
+        | Some (namespace, secret), _ -> [ namespace, Some secret, true ]
+        | None, Some namespace -> [ namespace, None, true ]
+        | None, None -> [ first_namespace, None, false ]))
 ;;
 
-let reconcile_in_destination ~ctx ~kafka ~secret_name ~namespace ~image ~projection =
+let reconcile_in_destination
+      ~ctx
+      ~kafka
+      ~secret_name
+      ~consumer
+      ~namespace
+      ~image
+      ~projection
+  =
   (* The Job consumes the same resolved selection and delivered Secret as workload
      rendering. It reads only the keys the transport requires, never every key in the
      Secret. *)
   let kafka_config = Sol_cli_resource_binding.kafka_config kafka in
   let transport = Sol_cli_manifest.kafka_transport_of_config kafka_config in
   let* () =
-    match transport with
-    | Sol_cli_manifest.Plaintext -> Ok ()
-    | Sol_cli_manifest.Sasl_ssl ->
-      (match secret_name with
-       | None ->
-         Error
-           "the target's Kafka transport requires a delivered credential Secret, but the \
-            plan resolved none"
-       | Some secret_name ->
-         Sol_cli_secret.verify_required_keys
-           ~ctx
-           ~namespace
-           ~secret_name
-           ~required_keys:(Sol_cli_manifest.kafka_required_secret_keys transport)
-           ())
+    if not consumer
+    then Ok ()
+    else (
+      match transport with
+      | Sol_cli_manifest.Plaintext -> Ok ()
+      | Sol_cli_manifest.Sasl_ssl ->
+        (match secret_name with
+         | None ->
+           Error
+             "the target's Kafka transport requires a delivered credential Secret, but \
+              the plan resolved none"
+         | Some secret_name ->
+           Sol_cli_secret.verify_required_keys
+             ~ctx
+             ~namespace
+             ~secret_name
+             ~required_keys:(Sol_cli_manifest.kafka_required_secret_keys transport)
+             ()))
   in
   match
     Sol_cli_migration_job.submit_contract
