@@ -1,0 +1,182 @@
+{
+  "schema": "sol-conformance-result/v1",
+  "suite": {
+    "name": "sol-conformance",
+    "version": 1,
+    "canonicalization": "sol-canonical-json/v1",
+    "fixtures_revision": "4d9dae4aeaced043a86e3f7015e1d292978aeb97",
+    "fixtures_sha256": "sha256:a997c98edf0c7ef403963d36d9fca4c2e7537d618605fb89ef15cd9f68c05246"
+  },
+  "run": {
+    "id": "w1-metrics-vocabulary-2026-12-23",
+    "layer": "core",
+    "generated_at": "2026-12-23T18:21:03Z",
+    "environment": {
+      "os": "Linux",
+      "os_release": "6.6.87.2-microsoft-standard-WSL2",
+      "machine": "x86_64",
+      "python": "3.12.3",
+      "ci": false,
+      "runner": "local"
+    }
+  },
+  "runtime": {
+    "implementation": "framework/rust (sol-obs, sol-svc, sol-kafka, sol-worker, sol-fn)",
+    "language": "rust",
+    "revision": "4d9dae4aeaced043a86e3f7015e1d292978aeb97",
+    "version": "0.1.0"
+  },
+  "adapter": {
+    "id": "rust-conformance",
+    "version": "1"
+  },
+  "results": [
+    {
+      "fixture_id": "contract.projection.v1",
+      "capability": "contract-projection",
+      "layer": "core",
+      "status": "not_implemented",
+      "detail": "Sol-owned contract reconciliation (W2); not a Rust runtime capability"
+    },
+    {
+      "fixture_id": "contract.subject_and_registration",
+      "capability": "contract-projection",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "the fixture is owned by Sol; see the Sol conformance result"
+    },
+    {
+      "fixture_id": "identity.projected_labels",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "all six identity labels are present"
+    },
+    {
+      "fixture_id": "identity.service_precedence",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "SOL_SERVICE wins over the fallback"
+    },
+    {
+      "fixture_id": "identity.env_absent",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "SOL_ENV is absent when no target resolves"
+    },
+    {
+      "fixture_id": "metrics.vocabulary",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_applicable",
+      "detail": "the fixture is owned by Sol; see the Sol conformance result"
+    },
+    {
+      "fixture_id": "metrics.definitions",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "required service/worker metric name constants, method/route/status-class helpers and worker status values match the canonical vocabulary; this is definition evidence, not metric-family emission"
+    },
+    {
+      "fixture_id": "metrics.emission.svc",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "service metric emission matches the canonical vocabulary; 2 required metric families emitted with canonical labels"
+    },
+    {
+      "fixture_id": "metrics.emission.worker",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "not_implemented",
+      "detail": "Rust worker metric emission requires the broker-backed worker lifecycle; definition evidence is reported separately"
+    },
+    {
+      "fixture_id": "metrics.emission.fn",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "function metric families emitted across ok, error and signalled runs; 2 required metric families emitted with canonical labels"
+    },
+    {
+      "fixture_id": "metrics.route_label",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "route labels match"
+    },
+    {
+      "fixture_id": "trace.traceparent",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "traceparent parse matches"
+    },
+    {
+      "fixture_id": "trace.injection_replaces_existing",
+      "capability": "identity-telemetry",
+      "layer": "core",
+      "status": "pass",
+      "detail": "traceparent is injected exactly once"
+    },
+    {
+      "fixture_id": "kafka.wire_format.round_trip",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "all wire fixtures round-trip"
+    },
+    {
+      "fixture_id": "kafka.wire_format.invalid_frames",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "invalid frames are rejected"
+    },
+    {
+      "fixture_id": "kafka.dlq.canonical_group",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "canonical DLQ names match"
+    },
+    {
+      "fixture_id": "kafka.dlq.decode_failure_headers",
+      "capability": "kafka",
+      "layer": "core",
+      "status": "pass",
+      "detail": "DLQ headers match"
+    },
+    {
+      "fixture_id": "svc.built_in_endpoints",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "pass",
+      "detail": "built-in endpoints are healthy"
+    },
+    {
+      "fixture_id": "svc.sigterm_readiness_and_shutdown",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "pass",
+      "detail": "SIGTERM turns readiness to 503 and the process exits 0"
+    },
+    {
+      "fixture_id": "fn.exit_codes",
+      "capability": "lifecycle",
+      "layer": "core",
+      "status": "pass",
+      "detail": "fn exit codes 0, non-zero and 130 match"
+    }
+  ],
+  "summary": {
+    "error": 0,
+    "fail": 0,
+    "not_applicable": 2,
+    "not_implemented": 2,
+    "pass": 16
+  }
+}

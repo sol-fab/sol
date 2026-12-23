@@ -78,9 +78,10 @@ recomputes it against a supplied fixture set. The evidence contract
 distinguishes integrity/fixture correspondence from producer authenticity;
 canonicalization v1 is explicitly identified in the result, fixture numbers are
 signed 64-bit integers, and duplicate keys/surrogate code points are rejected.
-The adapters report `not_implemented` explicitly where coverage is deferred
-(notably the shared registration-policy fixture and the full multi-primitive
-metric-vocabulary fixture).
+The adapters report `not_implemented` explicitly where coverage is deferred.
+Registration and the canonical metric vocabulary later became Sol-owned
+contracts; runtime metric definitions and per-capability emission are separate
+runtime-owned claims.
 
 The diagnostic baseline is recorded at
 [`internal/conformance/baselines/2026-12-22-w1/`](../../internal/conformance/baselines/2026-12-22-w1/README.md).
@@ -89,8 +90,10 @@ It was generated from the clean W1 revision
 alongside the result documents so historical results stay independently
 verifiable.
 
-**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`; and a
-complete metric-vocabulary probe. The Rust adapter still reports
+**Still open in W1:** broker/cluster-layer adapters; TypeScript `-fn`; and
+runtime metric definition/emission evidence where the core suite cannot
+exercise a path. The canonical metric vocabulary itself is closed at the
+platform level and is not an open runtime gap. The Rust adapter still reports
 `contract.projection.v1` as not implemented; the language-neutral projection
 is now Sol-owned and covered by the Sol contract-projection test (W2).
 
@@ -119,12 +122,45 @@ four-adapter core baseline is at
 [`internal/conformance/baselines/2026-12-23-w1-platform-registration/`](../../internal/conformance/baselines/2026-12-23-w1-platform-registration/README.md).
 The earlier baselines remain historical.
 
+The metric vocabulary is now a separate Sol-owned contract. The Sol adapter
+validates `metrics.vocabulary` as the cross-language definition of names,
+types, units, required labels, label values, label precedence, and required
+versus capability-specific classification; language adapters report it as
+`not_applicable`. A passing vocabulary result does not claim runtime
+emission. Runtime evidence is split into `metrics.definitions` (runtime-exposed
+names, label-value definitions and label helpers for the shared
+service/worker vocabulary) and `metrics.emission.svc`,
+`metrics.emission.worker` and `metrics.emission.fn` (concrete capability
+emission). The jobs/outbox metrics are capability-specific vocabulary
+definitions; the optional `sol_worker_assigned_partitions` gauge is never
+required by the service/worker/function emission fixtures. Metric label
+ordering, family ordering, help text and Prometheus exposition formatting are
+not normative.
+
+The metric baseline is at
+[`internal/conformance/baselines/2026-12-23-w1-metrics-vocabulary/`](../../internal/conformance/baselines/2026-12-23-w1-metrics-vocabulary/README.md).
+The Sol adapter passes the vocabulary fixture without claiming emission. The
+new service emission probes found and corrected the Rust service's raw-path
+and raw-method labels, and the TypeScript service template now uses the
+`httpMethodLabel` helper. Runtime emission evidence remains intentionally
+partial: TypeScript reports the service, worker and function emission
+fixtures as not implemented because the published packages own names/helpers
+rather than emission and the generated templates need their application
+runtime; Rust reports worker emission as not implemented without the
+broker-backed lifecycle; OCaml reports definition and worker emission as not
+implemented because the existing test seam cannot exercise
+`sol_worker_decode_errors_total`. The canonical vocabulary remains valid and
+independent of those runtime gaps.
+
 Exit criteria:
 
 - The core suite runs locally and in CI without cloud infrastructure.
 - Each failure identifies capability, fixture ID and runtime revision.
 - The diagnostic baseline and normative result are separate artifacts.
 - A contract change updates the normative source and fixture together.
+- The metric vocabulary is Sol-owned and semantically validated; runtime
+  definition and per-capability emission are separate claims with explicit
+  evidence gaps.
 
 Explicit non-goals: a universal test language, framework-specific APIs in
 fixtures, or requiring every runtime to pass before the suite can land.
