@@ -103,9 +103,12 @@ adapter now exercises both. The targeted rerun is recorded at
 [`internal/conformance/baselines/2026-12-23-w1-typescript-trace/`](../../internal/conformance/baselines/2026-12-23-w1-typescript-trace/README.md),
 where `trace.traceparent` and `trace.injection_replaces_existing` pass. The
 [`2026-12-22-w1` diagnostic baseline](../../internal/conformance/baselines/2026-12-22-w1/README.md)
-remains historical and is not edited. `@sol-fab/kafka@0.5.2` still declares
-`^0.4.0`, so the TypeScript app/template pins still resolve the older package
-until a later `@sol-fab/kafka` release lifts that floor.
+remains historical and is not edited. `@sol-fab/kafka@0.5.3` now declares
+`@sol-fab/obs ^0.5.0`; its release tests reject a stale 0.4.x copy and prove
+the consume path uses the fixed parser. Sol's adapter, demo and TypeScript
+templates now pin the 0.5 line, and the drift guardrail enforces a 0.5.0
+observability floor. The post-adoption TypeScript rerun is recorded at
+[`internal/conformance/baselines/2026-12-23-w1-typescript-trace-kafka/`](../../internal/conformance/baselines/2026-12-23-w1-typescript-trace-kafka/README.md).
 
 Exit criteria:
 
