@@ -2,7 +2,11 @@
 set -euo pipefail
 
 sol="$1"
-repo="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$sol" in
+  /*) ;;
+  *) sol="$(cd "$(dirname "$sol")" && pwd)/$(basename "$sol")" ;;
+esac
+repo="$(git -C "$PWD" rev-parse --show-toplevel)"
 cd "$repo/examples/pluto"
 
 projection="$("$sol" contract project)"
