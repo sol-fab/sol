@@ -1,0 +1,4 @@
+(executable
+ (name contract_job_qual)
+ (modules contract_job_qual)
+ (libraries sol_cli unix))
