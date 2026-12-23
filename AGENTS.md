@@ -1,8 +1,8 @@
 # Sol maintainer context
 
 Sol is a pre-alpha software factory for backend systems. The `sol` CLI and platform
-are language-neutral; OCaml and TypeScript applications target the same application
-and deployment contract.
+are language-neutral; OCaml, TypeScript and Rust applications target the same
+application and deployment contract.
 
 ## Repository map
 
