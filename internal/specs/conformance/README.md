@@ -100,6 +100,12 @@ metrics are capability-specific vocabulary definitions and are not required by
 the current service/worker/function emission fixtures. Optional metrics such
 as `sol_worker_assigned_partitions` never become required by these fixtures.
 
+The same `not_implemented` status can cover different levels of evidence. A
+runtime may have exercised some required families, may have only definition
+and label-helper evidence, or may have no evidence for that path. The result
+detail and the recorded baselines preserve which level was exercised; the
+coarse status must not be read as equivalence between them.
+
 The vocabulary owns metric semantics, not collection or routing. Label ordering,
 metric-family ordering, help text and Prometheus exposition formatting are not
 normative. Label names, label values, label precedence and metric shape are.

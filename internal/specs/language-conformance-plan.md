@@ -152,6 +152,26 @@ implemented because the existing test seam cannot exercise
 `sol_worker_decode_errors_total`. The canonical vocabulary remains valid and
 independent of those runtime gaps.
 
+**W1 platform-policy status:** the platform-policy portion of W1 is complete:
+fixture ownership, Sol-owned contract registration and the canonical metric
+vocabulary are established and evidenced. The remaining W1 entries are runtime
+or infrastructure claims and do not reopen that platform policy:
+
+- OCaml worker has partial emission evidence from `Worker.For_testing`
+  (`sol_worker_messages_total` for all three statuses and
+  `sol_worker_message_duration_seconds`), but not the broker-backed
+  `sol_worker_decode_errors_total` path.
+- Rust worker has definition evidence only; it has no broker-independent
+  worker emission evidence.
+- TypeScript service and worker have definition and label-helper evidence
+  only; handler emission is not established. TypeScript has no `-fn` runtime
+  package.
+- TypeScript `-fn`, Rust `contract.projection.v1`, and the broker/cluster
+  adapters remain open.
+
+W3 remains held until the remaining W1 gaps are classified as blockers or as
+capability-qualification work.
+
 Exit criteria:
 
 - The core suite runs locally and in CI without cloud infrastructure.
