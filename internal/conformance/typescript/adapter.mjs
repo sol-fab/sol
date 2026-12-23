@@ -22,11 +22,12 @@ import {
   contractProjection,
 } from "@sol-fab/kafka";
 import {
+  extractTraceparent,
+  injectTraceparent,
   resourceAttributes,
   routeLabel,
   workloadIdentity,
 } from "@sol-fab/obs";
-import { extractTraceparent } from "@sol-fab/obs";
 import { runService } from "@sol-fab/svc";
 
 const ADAPTER_PATH = fileURLToPath(import.meta.url);
@@ -376,6 +377,24 @@ function traceTraceparent(data) {
   return "traceparent parse matches";
 }
 
+function traceInjectionReplacesExisting(data) {
+  const injected = injectTraceparent(data.given.headers, data.given.traceparent);
+  const traceparents = injected.filter(([name]) => name.toLowerCase() === "traceparent");
+  if (traceparents.length !== data.expect.traceparent_count) {
+    fail(
+      `traceparent header count was ${traceparents.length}, expected ${data.expect.traceparent_count}`,
+    );
+  }
+  if (traceparents[0][1] !== data.given.traceparent) {
+    fail(`traceparent header was ${traceparents[0][1]}`);
+  }
+  const other = injected.find(([name]) => name === "x-other");
+  if (!other || other[1] !== data.expect["x-other"]) {
+    fail("x-other header was not preserved");
+  }
+  return "traceparent is injected exactly once";
+}
+
 async function main() {
   const fixturesDir = process.env.SOL_CONFORMANCE_FIXTURES_DIR ?? "";
   const layer = process.env.SOL_CONFORMANCE_LAYER ?? "core";
@@ -453,9 +472,7 @@ async function main() {
           checked = Promise.resolve(traceTraceparent(fixture.data));
           break;
         case "trace.injection_replaces_existing":
-          checked = Promise.resolve(
-            fail("no public standalone traceparent-injection helper in the TypeScript packages"),
-          );
+          checked = Promise.resolve(traceInjectionReplacesExisting(fixture.data));
           break;
         default:
           fail(`no TypeScript adapter for fixture ${fixture.fixture_id}`);
@@ -467,8 +484,7 @@ async function main() {
       if (
         fixture.fixture_id === "fn.exit_codes" ||
         fixture.fixture_id === "contract.subject_and_registration" ||
-        fixture.fixture_id === "metrics.vocabulary" ||
-        fixture.fixture_id === "trace.injection_replaces_existing"
+        fixture.fixture_id === "metrics.vocabulary"
       ) {
         status = "not_implemented";
       } else {
