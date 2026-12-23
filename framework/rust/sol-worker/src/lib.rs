@@ -25,7 +25,10 @@ use rdkafka::message::{BorrowedMessage, Headers, Message as RdMessage};
 use sol_kafka::{
     decode_failure_headers, decode_wire, dlq_topic_name, KafkaService, MessageContract, Topic,
 };
-use sol_obs::{Obs, TraceContext};
+use sol_obs::{
+    Obs, TraceContext, SOL_WORKER_MESSAGE_STATUS_ACK_FAILED, SOL_WORKER_MESSAGE_STATUS_FAIL,
+    SOL_WORKER_MESSAGE_STATUS_OK,
+};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,10 +361,14 @@ impl<M: MessageContract> Worker<M> {
                 Outcome::Ack => {
                     match commit(consumer, &message) {
                         Ok(()) => {
-                            messages_total.with_label_values(&["ok"]).inc();
+                            messages_total
+                                .with_label_values(&[SOL_WORKER_MESSAGE_STATUS_OK])
+                                .inc();
                         }
                         Err(error) => {
-                            messages_total.with_label_values(&["ack_failed"]).inc();
+                            messages_total
+                                .with_label_values(&[SOL_WORKER_MESSAGE_STATUS_ACK_FAILED])
+                                .inc();
                             self.obs.warn(
                                 "ack failed, offset not committed; stopping consumer",
                                 &[("error", &error.to_string())],
@@ -374,7 +381,9 @@ impl<M: MessageContract> Worker<M> {
                         .observe(started.elapsed().as_secs_f64());
                 }
                 Outcome::Fail => {
-                    messages_total.with_label_values(&["fail"]).inc();
+                    messages_total
+                        .with_label_values(&[SOL_WORKER_MESSAGE_STATUS_FAIL])
+                        .inc();
                     self.obs.error(
                         "handler failed a fact; the offset is not committed and the \
                          consumer stops",

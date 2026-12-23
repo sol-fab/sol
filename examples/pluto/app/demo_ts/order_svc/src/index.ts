@@ -6,7 +6,13 @@ import { randomBytes } from "node:crypto";
 
 import { connectTopic, kafkaConfigFromEnv, publish } from "@sol-fab/kafka";
 import { ORDER_PLACED, decodeOrderPlaced } from "@demo-ts/contract";
-import { traceparentOf, routeLabel, statusClassOf, makeLokiPusher } from "@sol-fab/obs";
+import {
+  traceparentOf,
+  routeLabel,
+  statusClassOf,
+  httpMethodLabel,
+  makeLokiPusher,
+} from "@sol-fab/obs";
 import { runRelay } from "@sol-fab/outbox";
 import { runService, type ServiceLifecycle } from "@sol-fab/svc";
 import { initTracing, SpanKind } from "./tracing.js";
@@ -93,9 +99,10 @@ async function main() {
 
   app.addHook("onResponse", async (req, reply) => {
     const route = routeLabel(req.routeOptions?.url);
+    const method = httpMethodLabel(req.method);
     const statusClass = statusClassOf(reply.statusCode);
-    requestsTotal.inc({ method: req.method, route, status_class: statusClass });
-    requestDuration.observe({ method: req.method, route }, reply.elapsedTime / 1000);
+    requestsTotal.inc({ method, route, status_class: statusClass });
+    requestDuration.observe({ method, route }, reply.elapsedTime / 1000);
   });
 
   app.setErrorHandler((err, _req, reply) => {

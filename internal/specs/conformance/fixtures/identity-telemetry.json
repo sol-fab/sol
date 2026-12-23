@@ -9,7 +9,9 @@
     "framework/ocaml/sol-obs/sol-obs.md",
     "framework/ocaml/sol-svc/sol-svc.md",
     "framework/ocaml/sol-worker/sol-worker.md",
-    "framework/ocaml/sol-fn/sol-fn.md"
+    "framework/ocaml/sol-fn/sol-fn.md",
+    "framework/ocaml/sol-jobs/sol-jobs.md",
+    "framework/ocaml/sol-outbox/sol-outbox.md"
   ],
   "fixtures": [
     {
@@ -83,19 +85,80 @@
     },
     {
       "id": "metrics.vocabulary",
-      "summary": "Metric names, types, labels and status values are the cross-language vocabulary.",
+      "owner": "sol",
+      "summary": "The canonical metric vocabulary distinguishes required metrics from capability-specific and optional metrics; names, types, units, required labels, label values and label precedence are normative.",
       "layer": "core",
       "data": {
+        "capabilities": {
+          "svc": {
+            "requirement": "required",
+            "description": "HTTP service primitive."
+          },
+          "worker": {
+            "requirement": "required",
+            "description": "Kafka worker primitive."
+          },
+          "fn": {
+            "requirement": "required",
+            "description": "Run-once function primitive."
+          },
+          "jobs": {
+            "requirement": "capability_specific",
+            "description": "Durable jobs capability."
+          },
+          "outbox": {
+            "requirement": "capability_specific",
+            "description": "Transactional outbox capability."
+          }
+        },
+        "label_helpers": {
+          "method": {
+            "values": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "OTHER"
+            ],
+            "fallback": "OTHER"
+          },
+          "route": {
+            "value": "matched route pattern",
+            "fallback": "unmatched"
+          },
+          "status_class": {
+            "values": [
+              "2xx",
+              "3xx",
+              "4xx",
+              "5xx"
+            ],
+            "derivation": "hundreds family of the HTTP status code"
+          }
+        },
         "metrics": [
           {
             "name": "sol_svc_requests_total",
+            "capability": "svc",
+            "requirement": "required",
             "type": "counter",
+            "unit": "1",
+            "description": "Total HTTP requests by method, route, and HTTP status class.",
             "labels": [
               "method",
               "route",
               "status_class"
             ],
             "label_values": {
+              "method": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "OTHER"
+              ],
               "status_class": [
                 "2xx",
                 "3xx",
@@ -106,7 +169,11 @@
           },
           {
             "name": "sol_svc_request_duration_seconds",
+            "capability": "svc",
+            "requirement": "required",
             "type": "histogram",
+            "unit": "seconds",
+            "description": "HTTP request latency in seconds by method and route.",
             "labels": [
               "method",
               "route"
@@ -114,7 +181,11 @@
           },
           {
             "name": "sol_worker_messages_total",
+            "capability": "worker",
+            "requirement": "required",
             "type": "counter",
+            "unit": "1",
+            "description": "Total Kafka messages processed by status.",
             "labels": [
               "status"
             ],
@@ -128,17 +199,38 @@
           },
           {
             "name": "sol_worker_message_duration_seconds",
+            "capability": "worker",
+            "requirement": "required",
             "type": "histogram",
+            "unit": "seconds",
+            "description": "Message processing latency in seconds.",
             "labels": []
           },
           {
             "name": "sol_worker_decode_errors_total",
+            "capability": "worker",
+            "requirement": "required",
             "type": "counter",
+            "unit": "1",
+            "description": "Total messages rejected by decode/schema validation.",
+            "labels": []
+          },
+          {
+            "name": "sol_worker_assigned_partitions",
+            "capability": "worker",
+            "requirement": "optional",
+            "type": "gauge",
+            "unit": "1",
+            "description": "Partitions this replica owns right now; 0 is a healthy idle standby.",
             "labels": []
           },
           {
             "name": "sol_fn_invocations_total",
+            "capability": "fn",
+            "requirement": "required",
             "type": "counter",
+            "unit": "1",
+            "description": "Total function invocations by status.",
             "labels": [
               "status"
             ],
@@ -152,10 +244,171 @@
           },
           {
             "name": "sol_fn_duration_seconds",
+            "capability": "fn",
+            "requirement": "required",
             "type": "histogram",
+            "unit": "seconds",
+            "description": "Function run duration in seconds.",
             "labels": []
+          },
+          {
+            "name": "sol_jobs_processed_total",
+            "capability": "jobs",
+            "requirement": "required",
+            "type": "counter",
+            "unit": "1",
+            "description": "Confirmed durable job transitions by status.",
+            "labels": [
+              "status",
+              "kind"
+            ],
+            "label_values": {
+              "status": [
+                "ok",
+                "retry",
+                "failed"
+              ]
+            }
+          },
+          {
+            "name": "sol_jobs_job_duration_seconds",
+            "capability": "jobs",
+            "requirement": "required",
+            "type": "histogram",
+            "unit": "seconds",
+            "description": "Job handler duration in seconds.",
+            "labels": [
+              "kind"
+            ]
+          },
+          {
+            "name": "sol_jobs_handler_outcomes_total",
+            "capability": "jobs",
+            "requirement": "required",
+            "type": "counter",
+            "unit": "1",
+            "description": "Handler returns before queue finalization.",
+            "labels": [
+              "status",
+              "kind"
+            ],
+            "label_values": {
+              "status": [
+                "ok",
+                "error"
+              ]
+            }
+          },
+          {
+            "name": "sol_jobs_queue_errors_total",
+            "capability": "jobs",
+            "requirement": "required",
+            "type": "counter",
+            "unit": "1",
+            "description": "Queue operation failures and confirmed claim losses.",
+            "labels": [
+              "kind",
+              "action",
+              "reason"
+            ],
+            "label_values": {
+              "action": [
+                "renew",
+                "complete",
+                "retry",
+                "fail"
+              ],
+              "reason": [
+                "database_error",
+                "lease_lost"
+              ]
+            }
+          },
+          {
+            "name": "sol_outbox_published_total",
+            "capability": "outbox",
+            "requirement": "required",
+            "type": "counter",
+            "unit": "1",
+            "description": "Outbox events whose publication was acknowledged, by kind and outcome.",
+            "labels": [
+              "kind",
+              "status"
+            ],
+            "label_values": {
+              "status": [
+                "ok",
+                "failed",
+                "mark_failed"
+              ]
+            }
+          },
+          {
+            "name": "sol_outbox_pending",
+            "capability": "outbox",
+            "requirement": "required",
+            "type": "gauge",
+            "unit": "1",
+            "description": "Outbox rows waiting to be published, by kind.",
+            "labels": [
+              "kind"
+            ]
+          },
+          {
+            "name": "sol_outbox_oldest_pending_seconds",
+            "capability": "outbox",
+            "requirement": "required",
+            "type": "gauge",
+            "unit": "seconds",
+            "description": "Age of the oldest unpublished row for a kind: per-key publication lag.",
+            "labels": [
+              "kind"
+            ]
           }
         ]
+      }
+    },
+    {
+      "id": "metrics.definitions",
+      "summary": "Runtime-exposed metric names, label-value definitions and label helpers match the canonical service/worker vocabulary; this is not an emission claim.",
+      "layer": "core",
+      "data": {
+        "vocabulary_fixture": "metrics.vocabulary",
+        "capabilities": [
+          "svc",
+          "worker"
+        ],
+        "metric_requirement": "required"
+      }
+    },
+    {
+      "id": "metrics.emission.svc",
+      "summary": "The runtime emits the required service metric families with the canonical types, labels and label values.",
+      "layer": "core",
+      "data": {
+        "vocabulary_fixture": "metrics.vocabulary",
+        "capability": "svc",
+        "metric_requirement": "required"
+      }
+    },
+    {
+      "id": "metrics.emission.worker",
+      "summary": "The runtime emits the required worker metric families with the canonical types, labels and label values.",
+      "layer": "core",
+      "data": {
+        "vocabulary_fixture": "metrics.vocabulary",
+        "capability": "worker",
+        "metric_requirement": "required"
+      }
+    },
+    {
+      "id": "metrics.emission.fn",
+      "summary": "The runtime emits the required function metric families with the canonical types, labels and label values.",
+      "layer": "core",
+      "data": {
+        "vocabulary_fixture": "metrics.vocabulary",
+        "capability": "fn",
+        "metric_requirement": "required"
       }
     },
     {

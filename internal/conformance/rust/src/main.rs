@@ -9,9 +9,12 @@ use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
+use sol_svc::axum::http::StatusCode;
+use sol_svc::axum::routing::get;
+use sol_svc::axum::Router;
 
 const ADAPTER_ID: &str = "rust-conformance";
 const ADAPTER_VERSION: &str = "1";
@@ -44,7 +47,25 @@ fn probe_svc() -> i32 {
     };
     runtime.block_on(async {
         let obs = sol_obs::Obs::from_env("conformance-svc");
-        match sol_svc::Service::new(obs).run().await {
+        let routes = Router::new()
+            .route("/charges", get(|| async { "ok" }))
+            .route(
+                "/conformance/redirect",
+                get(|| async { (StatusCode::NOT_MODIFIED, "") }),
+            )
+            .route(
+                "/conformance/error",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "conformance error") }),
+            );
+        match sol_svc::Service::new(obs)
+            .routes(routes)
+            .external("/charges")
+            .external("/does-not-exist")
+            .external("/conformance/redirect")
+            .external("/conformance/error")
+            .run()
+            .await
+        {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("conformance svc probe: {error}");
@@ -64,6 +85,7 @@ fn probe_fn() -> i32 {
     runtime.block_on(async {
         let outcome = std::env::var("SOL_CONFORMANCE_FN_OUTCOME").unwrap_or_default();
         let obs = sol_obs::Obs::from_env("conformance-fn");
+        let observed = obs.clone();
         let function = sol_fn::Function::new(obs);
         let operation = async move {
             match outcome.as_str() {
@@ -76,7 +98,12 @@ fn probe_fn() -> i32 {
                 _ => Err(format!("unknown function outcome {outcome:?}")),
             }
         };
-        match function.run(operation).await {
+        let result = function.run(operation).await;
+        if let Ok(path) = std::env::var("SOL_CONFORMANCE_METRICS_FILE") {
+            let (body, _) = observed.render_metrics();
+            let _ = std::fs::write(path, body);
+        }
+        match result {
             Ok(()) => 0,
             Err(sol_fn::FunctionError::Signalled) => 130,
             Err(sol_fn::FunctionError::Failed(message)) => {
@@ -150,7 +177,10 @@ fn load_fixtures(dir: &Path) -> Result<Vec<Fixture>, String> {
                 .get("layer")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("{} fixture {fixture_id} has no layer", path.display()))?;
-            let owner = fixture.get("owner").and_then(Value::as_str).unwrap_or("runtime");
+            let owner = fixture
+                .get("owner")
+                .and_then(Value::as_str)
+                .unwrap_or("runtime");
             let data = fixture
                 .get("data")
                 .cloned()
@@ -184,6 +214,11 @@ async fn adapter() -> Result<(), String> {
     let out = std::env::var("SOL_CONFORMANCE_OUT")
         .map_err(|_| "SOL_CONFORMANCE_OUT is not set".to_string())?;
     let fixtures = load_fixtures(&fixture_dir())?;
+    let vocabulary = fixtures
+        .iter()
+        .find(|fixture| fixture.fixture_id == "metrics.vocabulary")
+        .map(|fixture| fixture.data.clone())
+        .ok_or_else(|| "metrics.vocabulary fixture is missing".to_string())?;
     let mut results = Vec::new();
     for fixture in fixtures {
         if fixture.layer != layer {
@@ -194,7 +229,7 @@ async fn adapter() -> Result<(), String> {
         } else if fixture.layer != "core" {
             Outcome::not_implemented("the Rust adapter currently implements the core layer only")
         } else {
-            check_fixture(&fixture).await
+            check_fixture(&fixture, &vocabulary).await
         };
         let mut result = Map::new();
         result.insert("fixture_id".to_string(), json!(fixture.fixture_id));
@@ -264,7 +299,7 @@ impl Outcome {
     }
 }
 
-async fn check_fixture(fixture: &Fixture) -> Outcome {
+async fn check_fixture(fixture: &Fixture, vocabulary: &Value) -> Outcome {
     let checked = match fixture.fixture_id.as_str() {
         "svc.built_in_endpoints" => svc_built_in_endpoints().await,
         "svc.sigterm_readiness_and_shutdown" => svc_sigterm_readiness_and_shutdown().await,
@@ -277,13 +312,18 @@ async fn check_fixture(fixture: &Fixture) -> Outcome {
         "identity.service_precedence" => identity_service_precedence(&fixture.data),
         "identity.env_absent" => identity_env_absent(&fixture.data),
         "metrics.route_label" => metrics_route_label(&fixture.data),
+        "metrics.definitions" => metrics_definitions(&fixture.data, vocabulary),
+        "metrics.emission.svc" => metrics_emission_svc(&fixture.data, vocabulary).await,
+        "metrics.emission.worker" => Err(
+            "Rust worker metric emission requires the broker-backed worker lifecycle; \
+             definition evidence is reported separately"
+                .to_string(),
+        ),
+        "metrics.emission.fn" => metrics_emission_fn(&fixture.data, vocabulary).await,
         "trace.traceparent" => trace_traceparent(&fixture.data),
         "trace.injection_replaces_existing" => trace_injection(&fixture.data),
         "contract.projection.v1" | "contract.subject_and_registration" => {
             Err("Sol-owned contract reconciliation (W2); not a Rust runtime capability".to_string())
-        }
-        "metrics.vocabulary" => {
-            Err("primitive metric probes are not implemented in this W1 adapter yet".to_string())
         }
         _ => Err(format!(
             "no Rust adapter for fixture {}",
@@ -297,7 +337,7 @@ async fn check_fixture(fixture: &Fixture) -> Outcome {
                 fixture.fixture_id.as_str(),
                 "contract.projection.v1"
                     | "contract.subject_and_registration"
-                    | "metrics.vocabulary"
+                    | "metrics.emission.worker"
             ) {
                 Outcome::not_implemented(error)
             } else {
@@ -612,6 +652,545 @@ fn metrics_route_label(data: &Value) -> Result<String, String> {
     Ok("route labels match".to_string())
 }
 
+fn string_list(value: &Value) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| "expected an array".to_string())?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "array item was not a string".to_string())
+        })
+        .collect()
+}
+
+fn sorted_strings(mut values: Vec<String>) -> Vec<String> {
+    values.sort();
+    values
+}
+
+fn required_metrics<'a>(
+    vocabulary: &'a Value,
+    capability: &str,
+    requirement: &str,
+) -> Result<Vec<&'a Value>, String> {
+    let metrics = vocabulary
+        .get("metrics")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "metrics.vocabulary has no metrics array".to_string())?;
+    let mut required = Vec::new();
+    for metric in metrics {
+        if metric.get("capability").and_then(Value::as_str) == Some(capability)
+            && metric.get("requirement").and_then(Value::as_str) == Some(requirement)
+        {
+            required.push(metric);
+        }
+    }
+    Ok(required)
+}
+
+fn metric_label_values(metric: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let Some(values) = metric.get("label_values") else {
+        return Ok(BTreeMap::new());
+    };
+    let fields = values
+        .as_object()
+        .ok_or_else(|| "label_values must be an object".to_string())?;
+    let mut result = BTreeMap::new();
+    for (label, values) in fields {
+        result.insert(label.clone(), string_list(values)?);
+    }
+    Ok(result)
+}
+
+fn check_vocabulary_reference(data: &Value) -> Result<(), String> {
+    match data.get("vocabulary_fixture").and_then(Value::as_str) {
+        Some("metrics.vocabulary") => Ok(()),
+        Some(other) => Err(format!(
+            "fixture references vocabulary {other:?}, expected metrics.vocabulary"
+        )),
+        None => Err("fixture has no vocabulary_fixture".to_string()),
+    }
+}
+
+#[derive(Debug)]
+struct MetricSample {
+    name: String,
+    labels: BTreeMap<String, String>,
+}
+
+#[derive(Debug)]
+struct ParsedMetrics {
+    types: BTreeMap<String, String>,
+    samples: Vec<MetricSample>,
+}
+
+fn parse_labels(text: &str) -> BTreeMap<String, String> {
+    let mut labels = BTreeMap::new();
+    for part in text.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((key, value)) = part.split_once('=') {
+            labels.insert(
+                key.trim().to_string(),
+                value.trim().trim_matches('"').to_string(),
+            );
+        }
+    }
+    labels
+}
+
+fn parse_type_line(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("# TYPE ")?;
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() == 2 {
+        Some((parts[0].to_string(), parts[1].to_string()))
+    } else {
+        None
+    }
+}
+
+fn parse_sample_line(line: &str) -> Option<MetricSample> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let name_end = line.find(|character: char| character == '{' || character == ' ')?;
+    let name = line[..name_end].to_string();
+    let labels = if line[name_end..].starts_with('{') {
+        let rest = &line[name_end + 1..];
+        let close = rest.find('}')?;
+        parse_labels(&rest[..close])
+    } else {
+        BTreeMap::new()
+    };
+    Some(MetricSample { name, labels })
+}
+
+fn parse_metrics(text: &str) -> ParsedMetrics {
+    let mut types = BTreeMap::new();
+    let mut samples = Vec::new();
+    for line in text.lines() {
+        if let Some((name, kind)) = parse_type_line(line) {
+            types.insert(name, kind);
+        } else if let Some(sample) = parse_sample_line(line) {
+            samples.push(sample);
+        }
+    }
+    ParsedMetrics { types, samples }
+}
+
+fn check_emitted_metrics(
+    parsed: &ParsedMetrics,
+    metrics: &[&Value],
+    route_fallback: Option<&str>,
+    matched_route: Option<&str>,
+    unmatched_routes: &[&str],
+) -> Result<String, String> {
+    for metric in metrics {
+        let name = metric
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "metric has no name".to_string())?;
+        let kind = metric
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("metric {name} has no type"))?;
+        match parsed.types.get(name).map(String::as_str) {
+            Some(declared) if declared == kind => {}
+            Some(declared) => {
+                return Err(format!(
+                    "metric {name} type was {declared:?}, expected {kind:?}"
+                ))
+            }
+            None => return Err(format!("metric {name} type was missing, expected {kind:?}")),
+        }
+        let expected_labels = metric
+            .get("labels")
+            .ok_or_else(|| format!("metric {name} has no labels"))?;
+        let expected_labels = sorted_strings(string_list(expected_labels)?);
+        let sample_name = if kind == "histogram" {
+            format!("{name}_count")
+        } else {
+            name.to_string()
+        };
+        let samples: Vec<&MetricSample> = parsed
+            .samples
+            .iter()
+            .filter(|sample| sample.name == sample_name)
+            .collect();
+        if samples.is_empty() {
+            return Err(format!("metric {name} was not emitted"));
+        }
+        for sample in &samples {
+            let actual: Vec<String> = sample.labels.keys().cloned().collect();
+            if actual != expected_labels {
+                return Err(format!(
+                    "metric {name} labels were {actual:?}, expected {expected_labels:?}"
+                ));
+            }
+        }
+        for (label, allowed) in metric_label_values(metric)? {
+            let mut observed = Vec::new();
+            for sample in &samples {
+                if let Some(value) = sample.labels.get(&label) {
+                    observed.push(value.clone());
+                }
+            }
+            if observed.is_empty() {
+                return Err(format!("metric {name} did not emit label {label}"));
+            }
+            for value in &observed {
+                if !allowed.contains(value) {
+                    return Err(format!(
+                        "metric {name} label {label} emitted disallowed value {value:?}"
+                    ));
+                }
+            }
+            let observed = sorted_strings(observed);
+            let mut observed = observed;
+            observed.dedup();
+            let expected = sorted_strings(allowed);
+            if observed != expected {
+                return Err(format!(
+                    "metric {name} label {label} values were {observed:?}, expected {expected:?}"
+                ));
+            }
+        }
+        if let (Some(fallback), Some(matched)) = (route_fallback, matched_route) {
+            if expected_labels.iter().any(|label| label == "route") {
+                let routes: Vec<&String> = samples
+                    .iter()
+                    .filter_map(|sample| sample.labels.get("route"))
+                    .collect();
+                if !routes.iter().any(|route| route.as_str() == fallback) {
+                    return Err(format!(
+                        "metric {name} did not emit route fallback {fallback:?}"
+                    ));
+                }
+                if !routes.iter().any(|route| route.as_str() == matched) {
+                    return Err(format!(
+                        "metric {name} did not emit matched route {matched:?}"
+                    ));
+                }
+                for route in routes {
+                    if unmatched_routes.contains(&route.as_str()) {
+                        return Err(format!(
+                            "metric {name} used raw unmatched path {route:?} as its route label"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(format!(
+        "{} required metric families emitted with canonical labels",
+        metrics.len()
+    ))
+}
+
+fn rust_metric_constant(name: &str) -> Option<&'static str> {
+    match name {
+        "sol_svc_requests_total" => Some(sol_obs::SOL_SVC_REQUESTS_TOTAL),
+        "sol_svc_request_duration_seconds" => Some(sol_obs::SOL_SVC_REQUEST_DURATION_SECONDS),
+        "sol_worker_messages_total" => Some(sol_obs::SOL_WORKER_MESSAGES_TOTAL),
+        "sol_worker_message_duration_seconds" => Some(sol_obs::SOL_WORKER_MESSAGE_DURATION_SECONDS),
+        "sol_worker_decode_errors_total" => Some(sol_obs::SOL_WORKER_DECODE_ERRORS_TOTAL),
+        _ => None,
+    }
+}
+
+fn fixture_capabilities(data: &Value) -> Result<Vec<String>, String> {
+    string_list(
+        data.get("capabilities")
+            .ok_or_else(|| "fixture has no capabilities".to_string())?,
+    )
+}
+
+fn fixture_requirement(data: &Value) -> Result<&str, String> {
+    data.get("metric_requirement")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "fixture has no metric_requirement".to_string())
+}
+
+fn metrics_definitions(data: &Value, vocabulary: &Value) -> Result<String, String> {
+    check_vocabulary_reference(data)?;
+    let capabilities = fixture_capabilities(data)?;
+    let requirement = fixture_requirement(data)?;
+    let mut required = Vec::new();
+    for capability in &capabilities {
+        required.extend(required_metrics(vocabulary, capability, requirement)?);
+    }
+    for metric in &required {
+        let name = metric
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "metric has no name".to_string())?;
+        let constant = rust_metric_constant(name)
+            .ok_or_else(|| format!("no Rust metric definition probe for {name}"))?;
+        if constant != name {
+            return Err(format!(
+                "Rust metric definition {constant:?} does not match {name:?}"
+            ));
+        }
+    }
+
+    let helpers = vocabulary
+        .get("label_helpers")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "metrics.vocabulary has no label_helpers".to_string())?;
+    let method = helpers
+        .get("method")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "label_helpers has no method".to_string())?;
+    let method_values = string_list(
+        method
+            .get("values")
+            .ok_or_else(|| "method helper has no values".to_string())?,
+    )?;
+    let method_constant: Vec<String> = sol_obs::SOL_SVC_HTTP_METHODS
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+    if sorted_strings(method_values.clone()) != sorted_strings(method_constant) {
+        return Err(format!(
+            "method label values were {method_values:?}, expected {:?}",
+            sol_obs::SOL_SVC_HTTP_METHODS
+        ));
+    }
+    for value in &method_values {
+        if sol_obs::http_method_label(value) != value.as_str() {
+            return Err(format!(
+                "http_method_label({value:?}) returned {:?}",
+                sol_obs::http_method_label(value)
+            ));
+        }
+    }
+    let fallback = method
+        .get("fallback")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "method helper has no fallback".to_string())?;
+    if sol_obs::http_method_label("BREW") != fallback {
+        return Err("http_method_label fallback does not match the vocabulary".to_string());
+    }
+
+    let route = helpers
+        .get("route")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "label_helpers has no route".to_string())?;
+    let route_fallback = route
+        .get("fallback")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "route helper has no fallback".to_string())?;
+    if sol_obs::UNMATCHED_ROUTE != route_fallback {
+        return Err("UNMATCHED_ROUTE does not match the route fallback".to_string());
+    }
+
+    let status_class = helpers
+        .get("status_class")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "label_helpers has no status_class".to_string())?;
+    let status_values = string_list(
+        status_class
+            .get("values")
+            .ok_or_else(|| "status_class helper has no values".to_string())?,
+    )?;
+    let status_constant: Vec<String> = sol_obs::SOL_SVC_STATUS_CLASSES
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+    if sorted_strings(status_values.clone()) != sorted_strings(status_constant) {
+        return Err(format!(
+            "status_class label values were {status_values:?}, expected {:?}",
+            sol_obs::SOL_SVC_STATUS_CLASSES
+        ));
+    }
+    let produced: Vec<String> = [200u16, 302, 404, 503]
+        .iter()
+        .map(|status| sol_obs::status_class(*status))
+        .collect();
+    if sorted_strings(produced) != sorted_strings(status_values) {
+        return Err("status_class helper did not produce the canonical label values".to_string());
+    }
+
+    let worker_metric = required
+        .iter()
+        .find(|metric| {
+            metric.get("name").and_then(Value::as_str) == Some("sol_worker_messages_total")
+        })
+        .ok_or_else(|| "required worker metrics have no messages_total".to_string())?;
+    let worker_status = metric_label_values(worker_metric)?
+        .remove("status")
+        .ok_or_else(|| "sol_worker_messages_total has no status label values".to_string())?;
+    let worker_constant: Vec<String> = sol_obs::SOL_WORKER_MESSAGE_STATUSES
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+    if sorted_strings(worker_status) != sorted_strings(worker_constant) {
+        return Err("worker message status values differ from the Rust vocabulary".to_string());
+    }
+
+    Ok(
+        "required service/worker metric name constants, method/route/status-class \
+        helpers and worker status values match the canonical vocabulary; this is \
+        definition evidence, not metric-family emission"
+            .to_string(),
+    )
+}
+
+async fn request_status(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+) -> Result<u16, String> {
+    let response = client
+        .request(method, url)
+        .send()
+        .await
+        .map_err(|error| format!("request to {url} failed: {error}"))?;
+    Ok(response.status().as_u16())
+}
+
+async fn metrics_emission_svc(data: &Value, vocabulary: &Value) -> Result<String, String> {
+    check_vocabulary_reference(data)?;
+    let requirement = fixture_requirement(data)?;
+    let required = required_metrics(vocabulary, "svc", requirement)?;
+    let route_fallback = vocabulary
+        .get("label_helpers")
+        .and_then(|helpers| helpers.get("route"))
+        .and_then(|route| route.get("fallback"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "metrics.vocabulary has no route fallback".to_string())?;
+    let port = free_port()?;
+    let mut command = probe_command("--probe-svc")?;
+    command.env("PORT", port.to_string());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not spawn svc probe: {error}"))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| format!("could not build HTTP client: {error}"))?;
+    let base = format!("http://127.0.0.1:{port}");
+    let result = async {
+        wait_for_ready(&client, &base, Duration::from_secs(10)).await?;
+        if request_status(&client, reqwest::Method::GET, &format!("{base}/charges")).await? != 200 {
+            return Err("GET /charges did not return 200".to_string());
+        }
+        for method in [
+            reqwest::Method::POST,
+            reqwest::Method::PUT,
+            reqwest::Method::PATCH,
+            reqwest::Method::DELETE,
+        ] {
+            let status = request_status(&client, method, &format!("{base}/charges")).await?;
+            if status != 405 {
+                return Err(format!(
+                    "disallowed method on /charges returned {status}, expected 405"
+                ));
+            }
+        }
+        let brew = reqwest::Method::from_bytes(b"BREW")
+            .map_err(|error| format!("could not build BREW method: {error}"))?;
+        let brew_status = request_status(&client, brew, &format!("{base}/charges")).await?;
+        if brew_status != 405 {
+            return Err(format!(
+                "BREW /charges returned {brew_status}, expected 405"
+            ));
+        }
+        if request_status(
+            &client,
+            reqwest::Method::GET,
+            &format!("{base}/does-not-exist"),
+        )
+        .await?
+            != 404
+        {
+            return Err("GET /does-not-exist did not return 404".to_string());
+        }
+        if request_status(
+            &client,
+            reqwest::Method::GET,
+            &format!("{base}/conformance/redirect"),
+        )
+        .await?
+            != 304
+        {
+            return Err("GET /conformance/redirect did not return 304".to_string());
+        }
+        if request_status(
+            &client,
+            reqwest::Method::GET,
+            &format!("{base}/conformance/error"),
+        )
+        .await?
+            != 500
+        {
+            return Err("GET /conformance/error did not return 500".to_string());
+        }
+        let response = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .map_err(|error| format!("/metrics request failed: {error}"))?;
+        if response.status().as_u16() != 200 {
+            return Err(format!(
+                "/metrics returned {}, expected 200",
+                response.status().as_u16()
+            ));
+        }
+        let metrics = response
+            .text()
+            .await
+            .map_err(|error| format!("could not read /metrics: {error}"))?;
+        let parsed = parse_metrics(&metrics);
+        let detail = check_emitted_metrics(
+            &parsed,
+            &required,
+            Some(route_fallback),
+            Some("/charges"),
+            &["/does-not-exist"],
+        )?;
+        Ok(format!(
+            "service metric emission matches the canonical vocabulary; {detail}"
+        ))
+    }
+    .await;
+    let _ = signal_term(&child);
+    let _ = wait_for_exit(&mut child, Duration::from_secs(10)).await;
+    cleanup(&mut child);
+    result
+}
+
+async fn metrics_emission_fn(data: &Value, vocabulary: &Value) -> Result<String, String> {
+    check_vocabulary_reference(data)?;
+    let requirement = fixture_requirement(data)?;
+    let required = required_metrics(vocabulary, "fn", requirement)?;
+    let (ok_code, ok_metrics) = run_fn_probe_collect("ok", None).await?;
+    if ok_code != 0 {
+        return Err(format!("successful fn exited {ok_code}, expected 0"));
+    }
+    let (error_code, error_metrics) = run_fn_probe_collect("error", None).await?;
+    if error_code == 0 {
+        return Err("failed fn exited 0".to_string());
+    }
+    let (signal_code, signal_metrics) =
+        run_fn_probe_collect("wait", Some(Duration::from_millis(500))).await?;
+    if signal_code != 130 {
+        return Err(format!("signalled fn exited {signal_code}, expected 130"));
+    }
+    let metrics = format!("{ok_metrics}\n{error_metrics}\n{signal_metrics}");
+    let parsed = parse_metrics(&metrics);
+    let detail = check_emitted_metrics(&parsed, &required, None, None, &[])?;
+    Ok(format!(
+        "function metric families emitted across ok, error and signalled runs; {detail}"
+    ))
+}
+
 fn trace_traceparent(data: &Value) -> Result<String, String> {
     let valid = data
         .get("valid")
@@ -862,9 +1441,21 @@ async fn svc_sigterm_readiness_and_shutdown() -> Result<String, String> {
     result
 }
 
-async fn run_fn_probe(outcome: &str, signal_after: Option<Duration>) -> Result<i32, String> {
+async fn run_fn_probe_collect(
+    outcome: &str,
+    signal_after: Option<Duration>,
+) -> Result<(i32, String), String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let metrics_path = std::env::temp_dir().join(format!(
+        "sol-conformance-fn-{}-{stamp}-{outcome}.metrics",
+        std::process::id()
+    ));
     let mut command = probe_command("--probe-fn")?;
     command.env("SOL_CONFORMANCE_FN_OUTCOME", outcome);
+    command.env("SOL_CONFORMANCE_METRICS_FILE", &metrics_path);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not spawn fn probe: {error}"))?;
@@ -873,13 +1464,20 @@ async fn run_fn_probe(outcome: &str, signal_after: Option<Duration>) -> Result<i
         signal_term(&child)?;
     }
     let exit = wait_for_exit(&mut child, Duration::from_secs(10)).await?;
-    match exit {
-        Some(status) => Ok(status.code().unwrap_or(-1)),
+    let code = match exit {
+        Some(status) => status.code().unwrap_or(-1),
         None => {
             cleanup(&mut child);
-            Err("fn probe did not exit".to_string())
+            return Err("fn probe did not exit".to_string());
         }
-    }
+    };
+    let metrics = std::fs::read_to_string(&metrics_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&metrics_path);
+    Ok((code, metrics))
+}
+
+async fn run_fn_probe(outcome: &str, signal_after: Option<Duration>) -> Result<i32, String> {
+    Ok(run_fn_probe_collect(outcome, signal_after).await?.0)
 }
 
 async fn fn_exit_codes() -> Result<String, String> {

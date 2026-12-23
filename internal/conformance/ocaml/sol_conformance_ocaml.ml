@@ -2,6 +2,8 @@ open Yojson.Safe.Util
 
 let failf format = Printf.ksprintf (fun message -> raise (Failure message)) format
 
+exception Fixture_not_implemented of string
+
 let contains_substring ~needle haystack =
   let needle_len = String.length needle in
   let haystack_len = String.length haystack in
@@ -100,6 +102,230 @@ let expect_entries actual expected what =
       what
       (String.concat ", " (List.map (fun (k, v) -> k ^ "=" ^ v) actual))
       (String.concat ", " (List.map (fun (k, v) -> k ^ "=" ^ v) expected))
+;;
+
+(* ------------------------------------------------------------------ *)
+(* Metric vocabulary and emitted-family checks                         *)
+(* ------------------------------------------------------------------ *)
+
+type metric_sample =
+  { metric_name : string
+  ; metric_labels : (string * string) list
+  }
+
+type parsed_metrics =
+  { metric_types : (string * string) list
+  ; metric_samples : metric_sample list
+  }
+
+let parse_label_pairs text =
+  let text = String.trim text in
+  if text = ""
+  then []
+  else
+    String.split_on_char ',' text
+    |> List.map (fun pair ->
+      let pair = String.trim pair in
+      match String.index_opt pair '=' with
+      | Some index ->
+        let label = String.sub pair 0 index |> String.trim in
+        let value =
+          String.sub pair (index + 1) (String.length pair - index - 1) |> String.trim
+        in
+        let value =
+          if
+            String.length value >= 2
+            && value.[0] = '"'
+            && value.[String.length value - 1] = '"'
+          then String.sub value 1 (String.length value - 2)
+          else value
+        in
+        label, value
+      | None -> failf "malformed metric label %S" pair)
+    |> sorted_assoc
+;;
+
+let parse_type_line line =
+  let prefix = "# TYPE " in
+  if
+    String.length line >= String.length prefix
+    && String.sub line 0 (String.length prefix) = prefix
+  then (
+    let rest =
+      String.sub line (String.length prefix) (String.length line - String.length prefix)
+      |> String.trim
+    in
+    match String.split_on_char ' ' rest |> List.filter (fun part -> part <> "") with
+    | [ name; kind ] -> Some (name, kind)
+    | _ -> failf "malformed TYPE line %S" line)
+  else None
+;;
+
+let parse_sample_line line =
+  let line = String.trim line in
+  if line = "" || line.[0] = '#'
+  then None
+  else (
+    let brace = String.index_opt line '{' in
+    let space = String.index_opt line ' ' in
+    let name_end =
+      match brace, space with
+      | Some brace, Some space -> min brace space
+      | Some brace, None -> brace
+      | None, Some space -> space
+      | None, None -> failf "metric sample line has no value: %S" line
+    in
+    let name = String.sub line 0 name_end in
+    let metric_labels =
+      match brace with
+      | Some brace when brace = name_end ->
+        (match String.index_from_opt line (brace + 1) '}' with
+         | Some close ->
+           parse_label_pairs (String.sub line (brace + 1) (close - brace - 1))
+         | None -> failf "metric sample has no closing brace: %S" line)
+      | _ -> []
+    in
+    Some { metric_name = name; metric_labels })
+;;
+
+let parse_metrics text =
+  let metric_types = ref [] in
+  let metric_samples = ref [] in
+  List.iter
+    (fun line ->
+       match parse_type_line line with
+       | Some entry -> metric_types := entry :: !metric_types
+       | None ->
+         (match parse_sample_line line with
+          | Some sample -> metric_samples := sample :: !metric_samples
+          | None -> ()))
+    (String.split_on_char '\n' text);
+  { metric_types = List.rev !metric_types; metric_samples = List.rev !metric_samples }
+;;
+
+let check_vocabulary_reference data =
+  let reference = string_field "vocabulary_fixture" data in
+  if reference <> "metrics.vocabulary"
+  then failf "fixture references vocabulary %S, expected metrics.vocabulary" reference
+;;
+
+let metric_label_values metric =
+  match List.assoc_opt "label_values" (to_assoc metric) with
+  | None -> []
+  | Some (`Assoc fields) ->
+    List.map
+      (fun (label, values) ->
+         let values =
+           match values with
+           | `List values -> List.map to_string values
+           | _ -> failf "metric label_values for %S must be a list" label
+         in
+         label, values)
+      fields
+  | Some _ -> failf "metric label_values must be an object"
+;;
+
+let metrics_for_capability vocabulary ~capability ~requirement =
+  json_field "metrics" vocabulary
+  |> to_list
+  |> List.filter (fun metric ->
+    string_field "capability" metric = capability
+    && string_field "requirement" metric = requirement)
+;;
+
+let check_emitted_metrics
+      ?route_fallback
+      ?matched_route
+      ?(unmatched_routes = [])
+      parsed
+      metrics
+  =
+  List.iter
+    (fun metric ->
+       let name = string_field "name" metric in
+       let kind = string_field "type" metric in
+       let declared_kind = List.assoc_opt name parsed.metric_types in
+       if declared_kind <> Some kind
+       then
+         failf
+           "metric %s type was %S, expected %S"
+           name
+           (Option.value declared_kind ~default:"missing")
+           kind;
+       let samples =
+         match kind with
+         | "histogram" ->
+           List.filter
+             (fun sample -> sample.metric_name = name ^ "_count")
+             parsed.metric_samples
+         | _ ->
+           List.filter (fun sample -> sample.metric_name = name) parsed.metric_samples
+       in
+       if samples = [] then failf "metric %s was not emitted" name;
+       let expected_labels =
+         json_field "labels" metric
+         |> to_list
+         |> List.map to_string
+         |> List.sort String.compare
+       in
+       List.iter
+         (fun sample ->
+            let actual_labels =
+              List.map fst sample.metric_labels |> List.sort String.compare
+            in
+            if actual_labels <> expected_labels
+            then
+              failf
+                "metric %s labels were [%s], expected [%s]"
+                name
+                (String.concat ", " actual_labels)
+                (String.concat ", " expected_labels))
+         samples;
+       List.iter
+         (fun (label, allowed_values) ->
+            let observed =
+              List.filter_map
+                (fun sample -> List.assoc_opt label sample.metric_labels)
+                samples
+            in
+            if observed = [] then failf "metric %s did not emit label %s" name label;
+            List.iter
+              (fun value ->
+                 if not (List.mem value allowed_values)
+                 then
+                   failf "metric %s label %s emitted disallowed value %S" name label value)
+              observed;
+            let seen = List.sort_uniq String.compare observed in
+            let expected = List.sort String.compare allowed_values in
+            if seen <> expected
+            then
+              failf
+                "metric %s label %s values were [%s], expected [%s]"
+                name
+                label
+                (String.concat ", " seen)
+                (String.concat ", " expected))
+         (metric_label_values metric);
+       match route_fallback, matched_route with
+       | Some fallback, Some matched when List.mem "route" expected_labels ->
+         let routes =
+           List.map (fun sample -> List.assoc "route" sample.metric_labels) samples
+         in
+         if not (List.mem fallback routes)
+         then failf "metric %s did not emit route fallback %S" name fallback;
+         if not (List.mem matched routes)
+         then failf "metric %s did not emit matched route %S" name matched;
+         List.iter
+           (fun route ->
+              if List.mem route unmatched_routes
+              then
+                failf "metric %s used raw unmatched path %S as its route label" name route)
+           routes
+       | _ -> ())
+    metrics;
+  Printf.sprintf
+    "%d required metric families emitted with canonical labels"
+    (List.length metrics)
 ;;
 
 (* ------------------------------------------------------------------ *)
@@ -421,11 +647,11 @@ let terminate ~env pid =
     ignore (wait_exit ~env ~timeout:5. pid)
 ;;
 
-let http_get env ~sw ~port path =
+let http_call env ~sw ~port ~meth path =
   let client = Cohttp_eio.Client.make ~https:None env#net in
   let uri = Uri.of_string (Printf.sprintf "http://127.0.0.1:%d%s" port path) in
   let headers = Http.Header.of_list [ "connection", "close" ] in
-  let response, body = Cohttp_eio.Client.call client ~sw ~headers `GET uri in
+  let response, body = Cohttp_eio.Client.call client ~sw ~headers meth uri in
   let status = Http.Status.to_int (Http.Response.status response) in
   let content_type =
     Http.Response.headers response
@@ -434,6 +660,8 @@ let http_get env ~sw ~port path =
   let body = Eio.Buf_read.(parse_exn take_all) body ~max_size:65536 in
   status, content_type, body
 ;;
+
+let http_get env ~sw ~port path = http_call env ~sw ~port ~meth:`GET path
 
 let wait_for_status ~env ~sw ~port ~path ~expected ~timeout =
   let deadline = Unix.gettimeofday () +. timeout in
@@ -553,26 +781,41 @@ let route_label_from_metrics env ~sw data =
     "route labels match")
 ;;
 
-let run_fn_probe env ~outcome ~signal_after =
+let run_fn_probe_collect env ~outcome ~signal_after =
+  let metrics_path = Filename.temp_file "sol-conformance-fn" ".metrics" in
   let overrides =
     [ "SOL_CONFORMANCE_FN_OUTCOME", outcome
     ; "LOKI_URL", ""
     ; "TEMPO_URL", ""
     ; "PUSHGATEWAY_URL", ""
+    ; "SOL_CONFORMANCE_METRICS_FILE", metrics_path
     ]
   in
   let pid = spawn_probe overrides [ "--probe-fn" ] in
   Option.iter (fun delay -> Eio.Time.sleep env#clock delay) signal_after;
   Option.iter (fun _ -> Unix.kill pid Sys.sigterm) signal_after;
-  match wait_exit ~env ~timeout:10. pid with
-  | Some (Unix.WEXITED code) -> code
-  | Some (Unix.WSIGNALED signal) -> 128 + signal
-  | Some (Unix.WSTOPPED signal) -> 128 + signal
-  | None ->
-    (try Unix.kill pid Sys.sigkill with
-     | Unix.Unix_error _ -> ());
-    ignore (wait_exit ~env ~timeout:5. pid);
-    failf "fn probe did not exit"
+  let code =
+    match wait_exit ~env ~timeout:10. pid with
+    | Some (Unix.WEXITED code) -> code
+    | Some (Unix.WSIGNALED signal) -> 128 + signal
+    | Some (Unix.WSTOPPED signal) -> 128 + signal
+    | None ->
+      (try Unix.kill pid Sys.sigkill with
+       | Unix.Unix_error _ -> ());
+      ignore (wait_exit ~env ~timeout:5. pid);
+      failf "fn probe did not exit"
+  in
+  let metrics =
+    try In_channel.with_open_bin metrics_path In_channel.input_all with
+    | _ -> ""
+  in
+  (try Sys.remove metrics_path with
+   | _ -> ());
+  code, metrics
+;;
+
+let run_fn_probe env ~outcome ~signal_after =
+  fst (run_fn_probe_collect env ~outcome ~signal_after)
 ;;
 
 let fn_exit_codes env =
@@ -585,16 +828,225 @@ let fn_exit_codes env =
   "fn exit codes 0, non-zero and 130 match"
 ;;
 
+module Worker_probe_message = struct
+  type t = { id : string }
+
+  let topic_name = Kafka_service.topic_name_exn "conformance-worker"
+
+  let schema =
+    {|{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}|}
+  ;;
+
+  let partitions = 1
+  let key message = Some message.id
+  let encode message = `Assoc [ "id", `String message.id ]
+
+  let decode = function
+    | `Assoc fields ->
+      (match List.assoc_opt "id" fields with
+       | Some (`String id) -> Ok { id }
+       | _ -> Error "missing id")
+    | _ -> Error "expected object"
+  ;;
+end
+
+module Worker_probe = struct
+  module Message = Worker_probe_message
+
+  let group_id = "conformance-worker"
+
+  let handle message ~trace_ctx:_ =
+    if message.Worker_probe_message.id = "fail" then Worker.Fail else Worker.Ack
+  ;;
+end
+
+let worker_probe_config : Kafka_service.config =
+  { brokers = [ "localhost:9092" ]
+  ; schema_registry_url = "http://127.0.0.1:1"
+  ; admin_url = "http://127.0.0.1:1"
+  ; linger_ms = 5
+  ; topic_durability = Kafka_service.Broker_default
+  ; security = Kafka.Security.default
+  }
+;;
+
+let worker_probe_loop ~handler () =
+  let deliver id ack =
+    ignore (handler { Worker_probe_message.id } ~ack ~trace_ctx:None)
+  in
+  deliver "ok" (fun () -> Ok ());
+  deliver "ackfail" (fun () -> Error Kafka.Error.Application);
+  deliver "fail" (fun () -> Ok ())
+;;
+
+let metrics_emission_svc env ~sw data vocabulary =
+  check_vocabulary_reference data;
+  let requirement = string_field "metric_requirement" data in
+  let required = metrics_for_capability vocabulary ~capability:"svc" ~requirement in
+  with_svc_probe env (fun port _pid ->
+    if not (wait_for_status ~env ~sw ~port ~path:"/healthz" ~expected:200 ~timeout:10.)
+    then failf "timed out waiting for /healthz";
+    let request ~meth path =
+      let status, _, _ = http_call env ~sw ~port ~meth path in
+      status
+    in
+    if request ~meth:`GET "/charges" <> 200 then failf "GET /charges did not return 200";
+    List.iter
+      (fun meth ->
+         if request ~meth "/charges" <> 405
+         then failf "disallowed method on /charges did not return 405")
+      [ `POST; `PUT; `PATCH; `DELETE ];
+    ignore (request ~meth:(`Other "BREW") "/charges");
+    if request ~meth:`GET "/does-not-exist" <> 404
+    then failf "GET /does-not-exist did not return 404";
+    if request ~meth:`GET "/conformance/redirect" <> 304
+    then failf "GET /conformance/redirect did not return 304";
+    if request ~meth:`GET "/conformance/error" <> 500
+    then failf "GET /conformance/error did not return 500";
+    let status, _, metrics = http_get env ~sw ~port "/metrics" in
+    if status <> 200 then failf "/metrics returned %d, expected 200" status;
+    let parsed = parse_metrics metrics in
+    let route_fallback =
+      json_field "label_helpers" vocabulary
+      |> json_field "route"
+      |> string_field "fallback"
+    in
+    let detail =
+      check_emitted_metrics
+        parsed
+        required
+        ~route_fallback
+        ~matched_route:"/charges"
+        ~unmatched_routes:[ "/does-not-exist" ]
+    in
+    "service metric emission matches the canonical vocabulary; " ^ detail)
+;;
+
+let metrics_emission_fn env data vocabulary =
+  check_vocabulary_reference data;
+  let requirement = string_field "metric_requirement" data in
+  let required = metrics_for_capability vocabulary ~capability:"fn" ~requirement in
+  let runs =
+    [ "ok", None; "error", None; "wait", Some 0.5 ]
+    |> List.map (fun (outcome, signal_after) ->
+      let code, metrics = run_fn_probe_collect env ~outcome ~signal_after in
+      (match outcome with
+       | "ok" when code <> 0 -> failf "ok fn probe exited %d" code
+       | "error" when code = 0 -> failf "error fn probe exited 0"
+       | "wait" when code <> 130 -> failf "signalled fn probe exited %d" code
+       | _ -> ());
+      metrics)
+  in
+  let parsed = parse_metrics (String.concat "\n" runs) in
+  let detail = check_emitted_metrics parsed required in
+  "function metric families emitted across ok, error and signalled runs; " ^ detail
+;;
+
+let metrics_emission_worker env ~sw data vocabulary =
+  check_vocabulary_reference data;
+  let requirement = string_field "metric_requirement" data in
+  let required = metrics_for_capability vocabulary ~capability:"worker" ~requirement in
+  let obs =
+    Sol_obs.of_env
+      ~sw
+      ~net:env#net
+      ~clock:env#clock
+      ~mono_clock:env#mono_clock
+      ~service:"conformance-worker"
+      ()
+  in
+  let render = Sol_obs.metrics_renderer obs in
+  let module W = Worker.For_testing.Make (Worker_probe) in
+  (match
+     W.run
+       ~env
+       ~config:worker_probe_config
+       ~ot:obs
+       ~metrics_port:0
+       ~test_consume_loop:worker_probe_loop
+       ()
+   with
+   | Ok () -> ()
+   | Error error -> failf "worker probe failed: %s" (Worker.run_error_to_string error));
+  let metrics = render () in
+  let parsed = parse_metrics metrics in
+  let emittable, deferred =
+    List.partition
+      (fun metric -> string_field "name" metric <> "sol_worker_decode_errors_total")
+      required
+  in
+  let detail =
+    if emittable = []
+    then "the For_testing seam emitted no required worker metric family"
+    else check_emitted_metrics parsed emittable
+  in
+  if deferred <> []
+  then
+    raise
+      (Fixture_not_implemented
+         (detail
+          ^ "; the test seam cannot exercise "
+          ^ String.concat
+              ", "
+              (List.map (fun metric -> string_field "name" metric) deferred)
+          ^ " without the broker-backed decode path"))
+  else "worker metric families emitted through the For_testing seam; " ^ detail
+;;
+
+let metrics_definitions env ~sw data vocabulary =
+  check_vocabulary_reference data;
+  let capabilities = json_field "capabilities" data |> to_list |> List.map to_string in
+  let details = ref [] in
+  let deferred = ref [] in
+  List.iter
+    (fun capability ->
+       try
+         let detail =
+           match capability with
+           | "svc" -> metrics_emission_svc env ~sw data vocabulary
+           | "worker" -> metrics_emission_worker env ~sw data vocabulary
+           | "fn" -> metrics_emission_fn env data vocabulary
+           | other -> failf "definitions fixture names unknown capability %S" other
+         in
+         details := (capability, detail) :: !details
+       with
+       | Fixture_not_implemented message -> deferred := (capability, message) :: !deferred)
+    capabilities;
+  if !deferred <> []
+  then
+    raise
+      (Fixture_not_implemented
+         ("the OCaml framework exposes no separate metric-definition API; "
+          ^ String.concat
+              "; "
+              (List.map (fun (name, detail) -> name ^ ": " ^ detail) (List.rev !details))
+          ^ "; deferred: "
+          ^ String.concat
+              "; "
+              (List.map (fun (name, detail) -> name ^ ": " ^ detail) (List.rev !deferred))
+         ))
+  else
+    "the OCaml framework exposes no separate metric-definition API; definitions were \
+     verified from emitted families: "
+    ^ String.concat
+        "; "
+        (List.map (fun (name, detail) -> name ^ ": " ^ detail) (List.rev !details))
+;;
+
 (* ------------------------------------------------------------------ *)
 (* Probes and fixture dispatch                                        *)
 (* ------------------------------------------------------------------ *)
 
 let health_handler _request = Response.ok "ok"
+let not_modified_handler _request = { Response.status = 304; headers = []; body = "" }
+let internal_error_handler _request = Response.internal_error "conformance error"
 
 let probe_svc () =
   let routes =
     [ Route.external_ (Route.get "/charges" health_handler)
     ; Route.external_ (Route.get "/charges/:id" health_handler)
+    ; Route.external_ (Route.get "/conformance/redirect" not_modified_handler)
+    ; Route.external_ (Route.get "/conformance/error" internal_error_handler)
     ]
   in
   match
@@ -619,6 +1071,14 @@ let probe_svc () =
 
 let fn_outcome = ref "ok"
 let fn_sleep : (float -> unit) option ref = ref None
+
+let write_metrics_file obs =
+  match Sys.getenv_opt "SOL_CONFORMANCE_METRICS_FILE" with
+  | None -> ()
+  | Some path ->
+    Out_channel.with_open_bin path (fun channel ->
+      Out_channel.output_string channel (Sol_obs.metrics_renderer obs ()))
+;;
 
 module Fn_probe = struct
   let trigger = Fn.Cron
@@ -652,7 +1112,9 @@ let probe_fn () =
           ()
       in
       let module F = Fn.Make (Fn_probe) in
-      match F.run ~env ~ot:obs () with
+      let result = F.run ~env ~ot:obs () in
+      write_metrics_file obs;
+      match result with
       | Ok () -> ()
       | Error `Signalled -> exit 130
       | Error error ->
@@ -666,6 +1128,12 @@ type fixture =
   ; owner : string
   ; data : Yojson.Safe.t
   }
+
+let find_fixture fixtures fixture_id =
+  match List.find_opt (fun fixture -> fixture.fixture_id = fixture_id) fixtures with
+  | Some fixture -> fixture
+  | None -> failf "fixture %s is missing from the fixture set" fixture_id
+;;
 
 let load_fixtures directory =
   Sys.readdir directory
@@ -713,6 +1181,7 @@ type outcome =
 
 let check f =
   try Pass (f ()) with
+  | Fixture_not_implemented message -> Not_implemented message
   | Failure message -> Fail message
   | exn -> Fail (Printexc.to_string exn)
 ;;
@@ -732,6 +1201,7 @@ let adapter () =
         | None -> failwith "SOL_CONFORMANCE_OUT is not set"
       in
       let fixtures = load_fixtures fixtures_dir in
+      let vocabulary = (find_fixture fixtures "metrics.vocabulary").data in
       let results =
         fixtures
         |> List.filter (fun fixture -> fixture.layer = layer)
@@ -766,6 +1236,14 @@ let adapter () =
                 check (fun () -> identity_env_absent fixture.data)
               | "metrics.route_label" ->
                 check (fun () -> route_label_from_metrics env ~sw fixture.data)
+              | "metrics.definitions" ->
+                check (fun () -> metrics_definitions env ~sw fixture.data vocabulary)
+              | "metrics.emission.svc" ->
+                check (fun () -> metrics_emission_svc env ~sw fixture.data vocabulary)
+              | "metrics.emission.worker" ->
+                check (fun () -> metrics_emission_worker env ~sw fixture.data vocabulary)
+              | "metrics.emission.fn" ->
+                check (fun () -> metrics_emission_fn env fixture.data vocabulary)
               | "trace.traceparent" -> check (fun () -> trace_traceparent fixture.data)
               | "trace.injection_replaces_existing" ->
                 check (fun () -> trace_injection fixture.data)
@@ -775,9 +1253,6 @@ let adapter () =
                 Not_implemented
                   "registration policy requires a registry exercise; the Sol-owned \
                    reconciliation work owns this"
-              | "metrics.vocabulary" ->
-                Not_implemented
-                  "primitive metric probes are not implemented in this W1 adapter yet"
               | _ ->
                 Not_implemented
                   (Printf.sprintf "no OCaml adapter for fixture %s" fixture.fixture_id))
@@ -802,7 +1277,8 @@ let adapter () =
                 [ "language", `String "ocaml"
                 ; ( "implementation"
                   , `String
-                      "framework/ocaml (sol-obs, sol-svc, sol-fn, kafka-eio-service)" )
+                      "framework/ocaml (sol-obs, sol-svc, sol-fn, sol-worker, \
+                       kafka-eio-service)" )
                 ; "version", `String "dev"
                 ; "revision", `String (git_revision ())
                 ] )

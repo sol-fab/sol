@@ -7,7 +7,9 @@
   sol_obs
   sol_svc
   sol_fn
+  sol_worker
   kafka_eio_service
+  kafka-eio
   obs-eio
   cohttp-eio
   http

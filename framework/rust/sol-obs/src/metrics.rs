@@ -7,6 +7,30 @@ pub const SOL_SVC_REQUEST_DURATION_SECONDS: &str = "sol_svc_request_duration_sec
 pub const SOL_WORKER_MESSAGES_TOTAL: &str = "sol_worker_messages_total";
 pub const SOL_WORKER_MESSAGE_DURATION_SECONDS: &str = "sol_worker_message_duration_seconds";
 pub const SOL_WORKER_DECODE_ERRORS_TOTAL: &str = "sol_worker_decode_errors_total";
+pub const SOL_WORKER_MESSAGE_STATUS_OK: &str = "ok";
+pub const SOL_WORKER_MESSAGE_STATUS_FAIL: &str = "fail";
+pub const SOL_WORKER_MESSAGE_STATUS_ACK_FAILED: &str = "ack_failed";
+pub const SOL_WORKER_MESSAGE_STATUSES: [&str; 3] = [
+    SOL_WORKER_MESSAGE_STATUS_OK,
+    SOL_WORKER_MESSAGE_STATUS_FAIL,
+    SOL_WORKER_MESSAGE_STATUS_ACK_FAILED,
+];
+
+pub const SOL_SVC_HTTP_METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "OTHER"];
+pub const SOL_SVC_STATUS_CLASSES: [&str; 4] = ["2xx", "3xx", "4xx", "5xx"];
+pub const UNMATCHED_ROUTE: &str = "unmatched";
+
+/// Normalise an HTTP method to the Sol method label vocabulary.
+pub fn http_method_label(method: &str) -> &'static str {
+    match method.to_ascii_uppercase().as_str() {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        _ => "OTHER",
+    }
+}
 
 /// `status_class` is the HTTP status's hundreds family: `2xx`, `4xx`, ...
 pub fn status_class(status: u16) -> String {
@@ -52,5 +76,21 @@ mod tests {
         assert_eq!(route_label("/charges"), "/charges");
         assert_eq!(route_label("/charges/{id}"), "/charges/:id");
         assert_eq!(route_label("/files/{*path}"), "/files/:path");
+    }
+
+    #[test]
+    fn method_label_uses_the_canonical_values() {
+        assert_eq!(http_method_label("GET"), "GET");
+        assert_eq!(http_method_label("get"), "GET");
+        assert_eq!(http_method_label("BREW"), "OTHER");
+        assert_eq!(
+            SOL_SVC_HTTP_METHODS,
+            ["GET", "POST", "PUT", "PATCH", "DELETE", "OTHER"]
+        );
+    }
+
+    #[test]
+    fn worker_status_vocabulary_is_canonical() {
+        assert_eq!(SOL_WORKER_MESSAGE_STATUSES, ["ok", "fail", "ack_failed"]);
     }
 }

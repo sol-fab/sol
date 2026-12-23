@@ -81,6 +81,29 @@ harness and the verifier enforce this ownership check. `not_applicable` means
 "outside this adapter's scope" — it is never the record that a platform-owned
 behavior was implemented or passed.
 
+## Metric vocabulary and runtime emission
+
+Metric claims are deliberately separate:
+
+| Fixture | Owner | Claim |
+|---|---|---|
+| `metrics.vocabulary` | `sol` | The canonical names, types, units, required labels, allowed label values, label precedence, and required versus capability-specific classification |
+| `metrics.definitions` | `runtime` | The runtime-exposed metric names, label-value definitions and label helpers for the shared service/worker vocabulary |
+| `metrics.emission.svc`, `metrics.emission.worker`, `metrics.emission.fn` | `runtime` | Concrete service, worker and function emission evidence for the required metrics of that capability |
+
+Passing `metrics.vocabulary` does not claim that any runtime emits a metric.
+Passing `metrics.definitions` does not claim that a metric family was
+registered or emitted. Emission evidence is capability-specific and may be
+`not_implemented` where core infrastructure cannot exercise the path; that is
+an evidence gap, not a change to the vocabulary. The `jobs` and `outbox`
+metrics are capability-specific vocabulary definitions and are not required by
+the current service/worker/function emission fixtures. Optional metrics such
+as `sol_worker_assigned_partitions` never become required by these fixtures.
+
+The vocabulary owns metric semantics, not collection or routing. Label ordering,
+metric-family ordering, help text and Prometheus exposition formatting are not
+normative. Label names, label values, label precedence and metric shape are.
+
 The fixture digest is over a versioned canonicalization, identified by
 `suite.canonicalization` (`sol-canonical-json/v1`). The digest is SHA-256 over
 the UTF-8 bytes of the canonical JSON of
@@ -194,7 +217,7 @@ language-specific API names in a fixture.
 | [`fixtures/lifecycle.json`](fixtures/lifecycle.json) | `lifecycle` | core + broker | `-svc` endpoints/readiness/shutdown, `-worker` health/assignment readiness, `-fn` exit codes |
 | [`fixtures/kafka.json`](fixtures/kafka.json) | `kafka` | core + broker | Confluent wire format, canonical DLQ names/headers, worker outcome vocabulary, decode-error routing |
 | [`fixtures/contract-projection.json`](fixtures/contract-projection.json) | `contract-projection` | core | Event declaration → projection object; subject naming, registration order and runtime read-only policy are owned by Sol |
-| [`fixtures/identity-telemetry.json`](fixtures/identity-telemetry.json) | `identity-telemetry` | core | `SOL_*` identity labels and precedence, metric names/labels/status values, route labels, W3C `traceparent` |
+| [`fixtures/identity-telemetry.json`](fixtures/identity-telemetry.json) | `identity-telemetry` | core | `SOL_*` identity labels and precedence, the canonical metric vocabulary, runtime metric definitions/emission by capability, route labels, W3C `traceparent` |
 
 The initial set deliberately does not include:
 

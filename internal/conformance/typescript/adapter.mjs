@@ -28,6 +28,7 @@ import {
   routeLabel,
   workloadIdentity,
 } from "@sol-fab/obs";
+import * as obs from "@sol-fab/obs";
 import { runService } from "@sol-fab/svc";
 
 const ADAPTER_PATH = fileURLToPath(import.meta.url);
@@ -346,6 +347,112 @@ function identityEnvAbsent(data) {
   return "SOL_ENV is absent when no target resolves";
 }
 
+function expectStringSet(actual, expected, what) {
+  const left = JSON.stringify([...actual].sort());
+  const right = JSON.stringify([...expected].sort());
+  if (left !== right) {
+    fail(`${what}: ${left} != ${right}`);
+  }
+}
+
+function requiredMetricsForCapabilities(vocabulary, capabilities, requirement) {
+  const metrics = vocabulary?.metrics;
+  if (!Array.isArray(metrics)) {
+    fail("metrics.vocabulary has no metrics array");
+  }
+  return metrics.filter(
+    (metric) =>
+      capabilities.includes(metric.capability) && metric.requirement === requirement,
+  );
+}
+
+function declarationUnion(source, name) {
+  const expression = new RegExp(`export\\s+type\\s+${name}\\s*=\\s*([^;]+);`, "m");
+  const match = expression.exec(source);
+  if (!match) {
+    fail(`@sol-fab/obs declaration for ${name} was not found`);
+  }
+  return [...match[1].matchAll(/"([^"]+)"/g)].map((item) => item[1]);
+}
+
+async function metricsDefinitions(data, vocabulary) {
+  if (data.vocabulary_fixture !== "metrics.vocabulary") {
+    fail(`fixture references vocabulary ${data.vocabulary_fixture}`);
+  }
+  if (!Array.isArray(data.capabilities)) {
+    fail("metrics.definitions has no capabilities array");
+  }
+  if (!["required", "optional"].includes(data.metric_requirement)) {
+    fail(`metrics.definitions has unexpected metric_requirement ${data.metric_requirement}`);
+  }
+  const required = requiredMetricsForCapabilities(
+    vocabulary,
+    data.capabilities,
+    data.metric_requirement,
+  );
+  if (required.length === 0) {
+    fail("metrics.definitions selected no metric definitions");
+  }
+  const exportedStrings = new Set(
+    Object.values(obs).filter((value) => typeof value === "string"),
+  );
+  for (const metric of required) {
+    if (!exportedStrings.has(metric.name)) {
+      fail(`@sol-fab/obs does not export metric name ${metric.name}`);
+    }
+  }
+
+  const helpers = vocabulary.label_helpers;
+  if (!helpers || !helpers.method || !helpers.route || !helpers.status_class) {
+    fail("metrics.vocabulary has incomplete label_helpers");
+  }
+  const declarations = await fs.readFile(
+    path.join(DIRECTORY, "node_modules", "@sol-fab", "obs", "dist", "metrics.d.ts"),
+    "utf8",
+  );
+  expectStringSet(
+    declarationUnion(declarations, "HttpMethod"),
+    helpers.method.values,
+    "HttpMethod declaration",
+  );
+  for (const value of helpers.method.values) {
+    if (obs.httpMethodLabel(value) !== value) {
+      fail(`httpMethodLabel(${JSON.stringify(value)}) was ${obs.httpMethodLabel(value)}`);
+    }
+  }
+  if (obs.httpMethodLabel("BREW") !== helpers.method.fallback) {
+    fail(`httpMethodLabel fallback was ${obs.httpMethodLabel("BREW")}`);
+  }
+  if (obs.routeLabel(undefined) !== helpers.route.fallback) {
+    fail(`routeLabel fallback was ${obs.routeLabel(undefined)}`);
+  }
+  if (obs.UNMATCHED_ROUTE !== helpers.route.fallback) {
+    fail(`UNMATCHED_ROUTE was ${obs.UNMATCHED_ROUTE}`);
+  }
+  expectStringSet(
+    [200, 302, 404, 503].map((status) => obs.statusClassOf(status)),
+    helpers.status_class.values,
+    "statusClassOf values",
+  );
+
+  const workerMetric = required.find((metric) => metric.name === "sol_worker_messages_total");
+  const workerStatuses = workerMetric?.label_values?.status;
+  if (!Array.isArray(workerStatuses)) {
+    fail("sol_worker_messages_total has no status label value definition");
+  }
+  expectStringSet(
+    declarationUnion(declarations, "WorkerMessageStatus"),
+    workerStatuses,
+    "WorkerMessageStatus declaration",
+  );
+
+  return (
+    "exported metric names, HttpMethod/WorkerMessageStatus declarations, and " +
+    "method/route/status-class helpers match the canonical service/worker " +
+    "vocabulary; no metric-family emission is claimed"
+  );
+}
+
 function metricsRouteLabel(data) {
   for (const entry of data.cases) {
     const actual = routeLabel(entry.route);
@@ -403,9 +510,14 @@ async function main() {
   if (!fixturesDir || !out) {
     fail("SOL_CONFORMANCE_FIXTURES_DIR and SOL_CONFORMANCE_OUT are required");
   }
-  const fixtures = (await loadFixtures(fixturesDir)).filter(
-    (fixture) => fixture.layer === layer,
-  );
+  const allFixtures = await loadFixtures(fixturesDir);
+  const vocabulary = allFixtures.find(
+    (fixture) => fixture.fixture_id === "metrics.vocabulary",
+  )?.data;
+  if (!vocabulary) {
+    fail("metrics.vocabulary fixture is missing");
+  }
+  const fixtures = allFixtures.filter((fixture) => fixture.layer === layer);
   const results = [];
   for (const fixture of fixtures) {
     if (fixture.owner !== "runtime") {
@@ -421,6 +533,19 @@ async function main() {
         fixture_id: fixture.fixture_id,
         status: "not_implemented",
         detail: "the TypeScript adapter currently implements the core layer only",
+      });
+      continue;
+    }
+    if (fixture.fixture_id.startsWith("metrics.emission.")) {
+      const capability = fixture.data?.capability ?? "unknown";
+      const detail =
+        capability === "fn"
+          ? "TypeScript has no -fn runtime package in Sol yet"
+          : "published @sol-fab/svc and @sol-fab/worker own metric names and helpers, not emission; the generated application templates' metric modules are loadable, but handler emission requires their Fastify/Kafka application runtime and is not executable in this core adapter; helper/definition probes do not establish emission";
+      results.push({
+        fixture_id: fixture.fixture_id,
+        status: "not_implemented",
+        detail,
       });
       continue;
     }
@@ -469,10 +594,8 @@ async function main() {
         case "identity.env_absent":
           checked = Promise.resolve(identityEnvAbsent(fixture.data));
           break;
-        case "metrics.vocabulary":
-          checked = Promise.resolve(
-            fail("static metric vocabulary probes are not implemented in this W1 adapter yet"),
-          );
+        case "metrics.definitions":
+          checked = metricsDefinitions(fixture.data, vocabulary);
           break;
         case "metrics.route_label":
           checked = Promise.resolve(metricsRouteLabel(fixture.data));
@@ -492,8 +615,7 @@ async function main() {
       const message = error instanceof Error ? error.message : String(error);
       if (
         fixture.fixture_id === "fn.exit_codes" ||
-        fixture.fixture_id === "contract.subject_and_registration" ||
-        fixture.fixture_id === "metrics.vocabulary"
+        fixture.fixture_id === "contract.subject_and_registration"
       ) {
         status = "not_implemented";
       } else {

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use prometheus::{CounterVec, HistogramVec};
-use sol_obs::{route_label, status_class, TraceContext};
+use sol_obs::{http_method_label, route_label, status_class, TraceContext, UNMATCHED_ROUTE};
 
 use crate::auth::{AuthFailure, Principal, WorkloadAuthenticator};
 use crate::Obs;
@@ -217,13 +217,13 @@ async fn authorize_and_observe(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let method = request.method().as_str().to_string();
+    let method = http_method_label(request.method().as_str());
     let path = request.uri().path().to_string();
     let route = request
         .extensions()
         .get::<MatchedPath>()
         .map(|matched| route_label(matched.as_str()))
-        .unwrap_or_else(|| route_label(&path));
+        .unwrap_or_else(|| UNMATCHED_ROUTE.to_string());
     let builtin = matches!(path.as_str(), "/healthz" | "/readyz" | "/metrics");
     let external = state.external_paths.contains(&path);
     let mut principal = Principal::Public;
@@ -251,11 +251,11 @@ async fn authorize_and_observe(
     let class = status_class(status);
     state
         .requests_total
-        .with_label_values(&[&method, &route, &class])
+        .with_label_values(&[method, &route, &class])
         .inc();
     state
         .request_duration
-        .with_label_values(&[&method, &route])
+        .with_label_values(&[method, &route])
         .observe(started.elapsed().as_secs_f64());
     response
 }
