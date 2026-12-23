@@ -52,7 +52,7 @@ def result_document(loaded: dict[str, object], scope: list[dict[str, object]]) -
     results = []
     counts: dict[str, int] = {}
     for fixture in scope:
-        status = "not_implemented"
+        status = "not_applicable" if fixture.get("owner") == "sol" else "not_implemented"
         results.append(
             {
                 "fixture_id": fixture["fixture_id"],
@@ -150,11 +150,19 @@ def main() -> None:
             encoding="utf-8",
         )
         expect_fixture_error(directory, "surrogate code points must be rejected")
+    with tempfile.TemporaryDirectory(prefix="sol-conformance-owner-") as temp:
+        directory = Path(temp)
+        document = json.loads(source.read_text(encoding="utf-8"))
+        document["fixtures"][0]["owner"] = "someone-else"
+        (directory / "kafka.json").write_text(json.dumps(document), encoding="utf-8")
+        expect_fixture_error(directory, "an unknown fixture owner must be rejected")
 
     loaded, scope = fixtures_for_layer("core")
     document = result_document(loaded, scope)
     counts = verify_document(document)
-    assert counts["not_implemented"] == len(scope)
+    owners = [fixture.get("owner", "runtime") for fixture in scope]
+    assert counts["not_applicable"] == owners.count("sol")
+    assert counts["not_implemented"] == owners.count("runtime")
     tampered = result_document(loaded, scope)
     tampered["suite"]["fixtures_sha256"] = "sha256:" + "0" * 64
     try:
@@ -179,6 +187,23 @@ def main() -> None:
         pass
     else:
         raise AssertionError("a result whose scope does not match its layer must be rejected")
+    wrong_owner = result_document(loaded, scope)
+    sol_owned = next(
+        fixture["fixture_id"]
+        for fixture in scope
+        if fixture.get("owner") == "sol"
+    )
+    next(
+        result
+        for result in wrong_owner["results"]
+        if result["fixture_id"] == sol_owned
+    )["status"] = "pass"
+    try:
+        verify_document(wrong_owner)
+    except ValueError as error:
+        assert "owned by sol" in str(error)
+    else:
+        raise AssertionError("a language adapter claiming a Sol-owned fixture must be rejected")
     print("test_conformance_digest: ok")
 
 

@@ -111,6 +111,12 @@ separately as the diagnostic baseline, and establish the normative fixtures
 from the contract. Existing bugs are not a reason to include them in the
 contract.
 
+Platform-owned fixtures declare `owner: sol`. Language adapters report those
+fixtures as `not_applicable`, and a Sol adapter result is the evidence for
+their behavior. `not_applicable` is a statement about an adapter's scope, not
+evidence that another owner implemented the behavior; the harness and verifier
+enforce this ownership boundary.
+
 ### 4. Capability status vocabulary
 
 **"First-class language" means membership in the application contract**: the

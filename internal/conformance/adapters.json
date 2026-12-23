@@ -16,5 +16,11 @@
       "bash",
       "internal/conformance/adapters/typescript.sh"
     ]
+  },
+  "sol": {
+    "command": [
+      "bash",
+      "internal/conformance/adapters/sol.sh"
+    ]
   }
 }

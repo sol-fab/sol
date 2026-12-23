@@ -28,11 +28,12 @@ from internal.conformance.fixtures import (  # noqa: E402
     CANONICALIZATION,
     FixtureError,
     fixtures_for_layer,
+    ownership_error,
 )
 
 ADAPTERS = Path(__file__).resolve().parent / "adapters.json"
 STATUSES = {"pass", "fail", "not_implemented", "not_applicable", "error"}
-LANGUAGES = {"ocaml", "typescript", "rust"}
+RUNTIMES = {"ocaml", "typescript", "rust", "sol"}
 
 
 class HarnessError(Exception):
@@ -100,7 +101,7 @@ def validate_raw(raw: Any, scope: dict[str, dict[str, Any]]) -> dict[str, Any]:
     runtime = raw.get("runtime")
     if not isinstance(runtime, dict):
         raise HarnessError("adapter output has no runtime object")
-    if runtime.get("language") not in LANGUAGES:
+    if runtime.get("language") not in RUNTIMES:
         raise HarnessError(f"adapter runtime language {runtime.get('language')!r} is invalid")
     for field in ("implementation", "version", "revision"):
         if not isinstance(runtime.get(field), str):
@@ -132,6 +133,14 @@ def validate_raw(raw: Any, scope: dict[str, dict[str, Any]]) -> dict[str, Any]:
             raise HarnessError(
                 f"fixture {fixture_id!r} has invalid status {status!r}"
             )
+        ownership = ownership_error(
+            fixture_id,
+            scope[fixture_id].get("owner", "runtime"),
+            runtime["language"],
+            status,
+        )
+        if ownership is not None:
+            raise HarnessError(ownership)
         normalized_result: dict[str, Any] = {
             "fixture_id": fixture_id,
             "capability": scope[fixture_id]["capability"],

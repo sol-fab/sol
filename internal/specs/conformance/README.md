@@ -10,9 +10,10 @@ The sequencing is in
 
 The fixtures are data. Each language/runtime provides a small adapter that
 executes the fixtures it claims and reports externally observable behavior.
-Sharing the specification does not require sharing test implementation, and
-the adapter is allowed to use whatever runtime, process or client primitives
-the language already has.
+Sol itself provides an adapter for fixtures owned by the platform. Sharing the
+specification does not require sharing test implementation, and the adapter is
+allowed to use whatever runtime, process or client primitives the language
+already has.
 
 The W1 harness and the first OCaml/TypeScript/Rust core adapters live in
 [`internal/conformance/`](../../conformance/README.md). Some fixtures are
@@ -62,6 +63,23 @@ artifacts. A capability-status view is a derived report over result documents
 from named revisions and environments; it is not allowed to contradict them.
 This is deliberately only the result schema and provenance — not a hosted
 evidence registry.
+
+## Fixture ownership
+
+A fixture may declare `owner`:
+
+- `runtime` (the default) is a behavior every application language runtime
+  must report through its own adapter.
+- `sol` is platform-owned behavior: only the Sol adapter executes it and its
+  result is the conformance evidence.
+
+The Sol adapter's result identifies itself as `runtime.language: "sol"`.
+Language adapters must report `not_applicable` for Sol-owned fixtures, and the
+Sol adapter must report `not_applicable` for runtime-owned fixtures. The
+owning adapter cannot report `not_applicable` for its own fixture. Both the
+harness and the verifier enforce this ownership check. `not_applicable` means
+"outside this adapter's scope" — it is never the record that a platform-owned
+behavior was implemented or passed.
 
 The fixture digest is over a versioned canonicalization, identified by
 `suite.canonicalization` (`sol-canonical-json/v1`). The digest is SHA-256 over
@@ -143,6 +161,9 @@ Every file under `fixtures/` is JSON with this envelope:
   - `cluster` — requires a Kubernetes cluster;
   - `cloud` — requires a cloud target and belongs to qualification, not ordinary
     development.
+- `owner` is optional and defaults to `runtime`. `sol` marks a platform-owned
+  fixture that only the Sol adapter executes; language adapters report it as
+  `not_applicable`. Ownership is independent of the status vocabulary.
 - `data` is capability-specific input and expected observables. The adapter
   interprets `data` for the fixture's `id`; it does not need to implement a
   universal scripting language.
@@ -172,7 +193,7 @@ language-specific API names in a fixture.
 |---|---|---|---|
 | [`fixtures/lifecycle.json`](fixtures/lifecycle.json) | `lifecycle` | core + broker | `-svc` endpoints/readiness/shutdown, `-worker` health/assignment readiness, `-fn` exit codes |
 | [`fixtures/kafka.json`](fixtures/kafka.json) | `kafka` | core + broker | Confluent wire format, canonical DLQ names/headers, worker outcome vocabulary, decode-error routing |
-| [`fixtures/contract-projection.json`](fixtures/contract-projection.json) | `contract-projection` | core | Event declaration → projection object, subject naming, registration order and runtime read-only policy |
+| [`fixtures/contract-projection.json`](fixtures/contract-projection.json) | `contract-projection` | core | Event declaration → projection object; subject naming, registration order and runtime read-only policy are owned by Sol |
 | [`fixtures/identity-telemetry.json`](fixtures/identity-telemetry.json) | `identity-telemetry` | core | `SOL_*` identity labels and precedence, metric names/labels/status values, route labels, W3C `traceparent` |
 
 The initial set deliberately does not include:

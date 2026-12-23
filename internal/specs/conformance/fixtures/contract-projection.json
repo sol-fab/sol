@@ -47,6 +47,7 @@
       "id": "contract.subject_and_registration",
       "summary": "The subject is <topic>-value; registration sets FULL before registering, and runtime never writes.",
       "layer": "core",
+      "owner": "sol",
       "data": {
         "given": {
           "topic": "payments.charges"

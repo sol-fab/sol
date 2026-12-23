@@ -20,9 +20,11 @@ sys.path.insert(0, str(ROOT))
 from internal.conformance.fixtures import (  # noqa: E402
     FixtureError,
     fixtures_for_layer,
+    ownership_error,
 )
 
 STATUSES = ("pass", "fail", "not_implemented", "not_applicable", "error")
+RUNTIMES = {"ocaml", "typescript", "rust", "sol"}
 
 
 def fail(message: str) -> None:
@@ -56,6 +58,12 @@ def verify_document(document: Any, fixtures_dir: Path | None = None) -> dict[str
             "fixture digest does not match the supplied fixture set: "
             f"{suite.get('fixtures_sha256')!r} != {loaded['fixtures_sha256']!r}"
         )
+    runtime = document.get("runtime")
+    if not isinstance(runtime, dict):
+        fail("result has no runtime provenance")
+    language = runtime.get("language")
+    if language not in RUNTIMES:
+        fail(f"result runtime language {language!r} is invalid")
     expected = {fixture["fixture_id"]: fixture for fixture in scope}
     results = document.get("results")
     if not isinstance(results, list):
@@ -81,6 +89,14 @@ def verify_document(document: Any, fixtures_dir: Path | None = None) -> dict[str
         status = result.get("status")
         if status not in STATUSES:
             fail(f"{fixture_id}: invalid status {status!r}")
+        ownership = ownership_error(
+            fixture_id,
+            fixture.get("owner", "runtime"),
+            language,
+            status,
+        )
+        if ownership is not None:
+            fail(ownership)
         counts[status] += 1
     missing = sorted(set(expected) - seen)
     if missing:
@@ -90,10 +106,9 @@ def verify_document(document: Any, fixtures_dir: Path | None = None) -> dict[str
         fail("result has no summary object")
     if any(summary.get(status) != counts[status] for status in STATUSES):
         fail(f"summary does not match results: {summary!r} != {counts!r}")
-    runtime = document.get("runtime")
     adapter = document.get("adapter")
-    if not isinstance(runtime, dict) or not isinstance(adapter, dict):
-        fail("result has no runtime or adapter provenance")
+    if not isinstance(adapter, dict):
+        fail("result has no adapter provenance")
     return counts
 
 

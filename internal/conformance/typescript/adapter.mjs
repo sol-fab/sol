@@ -225,6 +225,7 @@ async function loadFixtures(directory) {
       fixtures.push({
         fixture_id: fixture.id,
         layer: fixture.layer,
+        owner: fixture.owner ?? "runtime",
         data: fixture.data,
       });
     }
@@ -407,6 +408,14 @@ async function main() {
   );
   const results = [];
   for (const fixture of fixtures) {
+    if (fixture.owner !== "runtime") {
+      results.push({
+        fixture_id: fixture.fixture_id,
+        status: "not_applicable",
+        detail: "the fixture is owned by Sol; see the Sol conformance result",
+      });
+      continue;
+    }
     if (fixture.layer !== "core") {
       results.push({
         fixture_id: fixture.fixture_id,

@@ -15,6 +15,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = ROOT / "internal" / "specs" / "conformance" / "fixtures"
 LAYERS = {"core", "broker", "cluster", "cloud"}
+OWNERS = {"runtime", "sol"}
+PLATFORM_RUNTIME = "sol"
 CANONICALIZATION = "sol-canonical-json/v1"
 EXPECTED_CAPABILITIES = {
     "lifecycle.json": "lifecycle",
@@ -26,6 +28,33 @@ EXPECTED_CAPABILITIES = {
 
 class FixtureError(Exception):
     """The fixture set is not structurally valid."""
+
+
+def ownership_error(
+    fixture_id: str,
+    owner: str,
+    runtime_language: str,
+    status: str,
+) -> str | None:
+    """Return why a result violates fixture ownership, if it does.
+
+    An adapter for a different ownership class must report ``not_applicable``;
+    the owning adapter cannot use ``not_applicable`` for its own fixture. This
+    keeps scope (``not_applicable``) separate from evidence (a pass/fail result).
+    """
+
+    platform_owner = owner == "sol"
+    platform_runtime = runtime_language == PLATFORM_RUNTIME
+    if platform_owner != platform_runtime:
+        if status != "not_applicable":
+            return (
+                f"{fixture_id}: fixture is owned by {owner}; "
+                f"a {runtime_language} adapter must report not_applicable, not {status}"
+            )
+        return None
+    if platform_owner and status == "not_applicable":
+        return f"{fixture_id}: fixture is owned by Sol; its Sol adapter cannot report not_applicable"
+    return None
 
 
 def _fail(path: Path, message: str) -> None:
@@ -152,6 +181,13 @@ def load_and_validate(
                     f"fixture {identifier!r} has layer {layer!r}; expected one of "
                     f"{sorted(LAYERS)}",
                 )
+            owner = fixture.get("owner", "runtime")
+            if owner not in OWNERS:
+                _fail(
+                    path,
+                    f"fixture {identifier!r} has owner {owner!r}; expected one of "
+                    f"{sorted(OWNERS)}",
+                )
             if not isinstance(fixture.get("data"), dict):
                 _fail(path, f"fixture {identifier!r} has no data object")
             fixtures.append(
@@ -159,6 +195,7 @@ def load_and_validate(
                     "fixture_id": identifier,
                     "capability": capability,
                     "layer": layer,
+                    "owner": owner,
                     "summary": summary,
                     "data": fixture["data"],
                     "source": _relative(path),

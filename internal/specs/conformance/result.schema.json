@@ -123,8 +123,10 @@
           "enum": [
             "ocaml",
             "typescript",
-            "rust"
-          ]
+            "rust",
+            "sol"
+          ],
+          "description": "Runtime identity. 'sol' identifies the platform-owned adapter rather than an application language."
         },
         "implementation": {
           "type": "string"

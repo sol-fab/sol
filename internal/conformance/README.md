@@ -4,6 +4,8 @@ This is the small W1 implementation around the normative fixtures in
 [`../specs/conformance/`](../specs/conformance/README.md). It is a fixture
 loader, one-adapter runner and result validator — not a shared test framework.
 Each runtime adapter translates the fixture set into that runtime's own tests.
+The `sol` adapter does the same for fixtures whose `owner` is `sol`; language
+adapters report those fixtures as `not_applicable`.
 
 ## Run one adapter
 
@@ -29,10 +31,29 @@ python3 internal/conformance/verify.py \
   --fixtures internal/specs/conformance/fixtures
 ```
 
+For the platform-owned contract registration fixture:
+
+```bash
+python3 internal/conformance/run.py \
+  --adapter sol \
+  --layer core \
+  --out conformance-results/sol-core.json
+```
+
+The Sol adapter also needs the reference runtime probe built:
+
+```bash
+dune build internal/conformance/sol/runtime_resolve.exe
+```
+
 The verifier recomputes the canonical fixture digest from the supplied fixture
 set and checks the result's fixture scope, capability/layer metadata, summary
 and declared canonicalization version. The result schema is the shape; the
-verifier is the provenance check.
+verifier is the provenance check. It also checks fixture ownership: a
+language adapter cannot pass or fail a `sol`-owned fixture, the Sol adapter
+cannot pass or fail a `runtime`-owned fixture, and an owner cannot mark its own
+fixture `not_applicable`. `not_applicable` records scope, not implementation
+elsewhere; the Sol adapter's result is the registration evidence.
 
 Recorded baselines live under [`baselines/`](baselines/). The first one is the
 [`2026-12-22-w1`](baselines/2026-12-22-w1/README.md) diagnostic baseline,

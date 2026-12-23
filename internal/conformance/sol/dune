@@ -1,0 +1,4 @@
+(executable
+ (name runtime_resolve)
+ (modules runtime_resolve)
+ (libraries eio eio_main kafka_eio_service))

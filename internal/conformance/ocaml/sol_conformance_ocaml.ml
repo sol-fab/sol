@@ -663,6 +663,7 @@ let probe_fn () =
 type fixture =
   { fixture_id : string
   ; layer : string
+  ; owner : string
   ; data : Yojson.Safe.t
   }
 
@@ -679,6 +680,11 @@ let load_fixtures directory =
     |> List.map (fun fixture ->
       { fixture_id = string_field "id" fixture
       ; layer = string_field "layer" fixture
+      ; owner =
+          (match List.assoc_opt "owner" (to_assoc fixture) with
+           | None -> "runtime"
+           | Some (`String owner) -> owner
+           | Some _ -> failf "fixture owner must be a string")
       ; data = json_field "data" fixture
       }))
 ;;
@@ -703,6 +709,7 @@ type outcome =
   | Pass of string
   | Fail of string
   | Not_implemented of string
+  | Not_applicable of string
 
 let check f =
   try Pass (f ()) with
@@ -730,7 +737,10 @@ let adapter () =
         |> List.filter (fun fixture -> fixture.layer = layer)
         |> List.map (fun fixture ->
           let outcome =
-            if fixture.layer <> "core"
+            if fixture.owner <> "runtime"
+            then
+              Not_applicable "the fixture is owned by Sol; see the Sol conformance result"
+            else if fixture.layer <> "core"
             then
               Not_implemented "the OCaml adapter currently implements the core layer only"
             else (
@@ -777,6 +787,7 @@ let adapter () =
             | Pass detail -> "pass", detail
             | Fail detail -> "fail", detail
             | Not_implemented detail -> "not_implemented", detail
+            | Not_applicable detail -> "not_applicable", detail
           in
           `Assoc
             [ "fixture_id", `String fixture.fixture_id

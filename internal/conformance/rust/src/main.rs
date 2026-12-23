@@ -109,6 +109,7 @@ fn run_adapter() -> i32 {
 struct Fixture {
     fixture_id: String,
     layer: String,
+    owner: String,
     data: Value,
 }
 
@@ -149,6 +150,7 @@ fn load_fixtures(dir: &Path) -> Result<Vec<Fixture>, String> {
                 .get("layer")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("{} fixture {fixture_id} has no layer", path.display()))?;
+            let owner = fixture.get("owner").and_then(Value::as_str).unwrap_or("runtime");
             let data = fixture
                 .get("data")
                 .cloned()
@@ -156,6 +158,7 @@ fn load_fixtures(dir: &Path) -> Result<Vec<Fixture>, String> {
             fixtures.push(Fixture {
                 fixture_id: fixture_id.to_string(),
                 layer: layer.to_string(),
+                owner: owner.to_string(),
                 data,
             });
         }
@@ -186,7 +189,9 @@ async fn adapter() -> Result<(), String> {
         if fixture.layer != layer {
             continue;
         }
-        let outcome = if fixture.layer != "core" {
+        let outcome = if fixture.owner != "runtime" {
+            Outcome::not_applicable("the fixture is owned by Sol; see the Sol conformance result")
+        } else if fixture.layer != "core" {
             Outcome::not_implemented("the Rust adapter currently implements the core layer only")
         } else {
             check_fixture(&fixture).await
@@ -245,6 +250,14 @@ impl Outcome {
     fn not_implemented(detail: impl Into<String>) -> Self {
         Self {
             status: "not_implemented",
+            detail: Some(detail.into()),
+            evidence: None,
+        }
+    }
+
+    fn not_applicable(detail: impl Into<String>) -> Self {
+        Self {
+            status: "not_applicable",
             detail: Some(detail.into()),
             evidence: None,
         }
